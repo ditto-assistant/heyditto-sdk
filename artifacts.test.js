@@ -60,3 +60,15 @@ test("identity alone and stale responses cannot start a Files session",async t=>
   await assert.rejects(result);
   assert.equal(files.signedIn,false);
 });
+
+test("do not retry successful writes when sign-out races the response",async t=>{
+  const files=app(), p=await files.beginSignIn();
+  t.mock.method(globalThis,"fetch",async url=>{
+    if(url.endsWith("/token")) return Response.json(grant);
+    files.signOut();
+    return Response.json({...file,id:"2",shareId:"shared"});
+  });
+  await files.finishSignIn(p,callback(p));
+  await assert.rejects(files.share(file),{committed:true});
+  assert.equal(files.signedIn,false);
+});

@@ -18,6 +18,12 @@ export type ArtifactInput = { title: string; format: string; data: unknown };
 export type ArtifactSummary = z.infer<typeof summary>;
 export type Artifact = z.infer<typeof opened>;
 
+/** A write succeeded on the previous account. Never retry it automatically. */
+export class ArtifactWriteCompleted extends Error {
+  readonly committed = true;
+  constructor() { super("Write completed on the previous Ditto account. Do not retry."); }
+}
+
 export class DittoArtifactError extends Error {
   constructor(public readonly status: number) {
     super("Ditto Files request failed (" + status + ")");
@@ -105,7 +111,10 @@ export class DittoArtifacts {
     }
     try {
       const data = await request(base + path, init);
-      if (this.#session !== session) throw new DittoArtifactError(401);
+      if (this.#session !== session) {
+        if (method !== "GET") throw new ArtifactWriteCompleted();
+        throw new DittoArtifactError(401);
+      }
       return data;
     } catch (err) {
       if (this.#session === session && err instanceof DittoArtifactError && err.status === 401) this.signOut();
