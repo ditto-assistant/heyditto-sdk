@@ -1,0 +1,12 @@
+{
+  "name": "@heyditto/sdk",
+  "version": "0.1.0",
+  "description": "Ditto Router, audio prompts and interactive feedback tools for JavaScript and TypeScript apps",
+  "license": "MIT",
+  "repository": "github:ditto-assistant/heyditto-sdk",
+  "type": "module",
+  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
+  "files": ["index.js", "index.d.ts"],
+  "scripts": { "test": "node --test" },
+  "engines": { "node": ">=22" }
+}
