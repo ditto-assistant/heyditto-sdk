@@ -67,7 +67,7 @@ test("named parameterless tools and assistant calls without content", async () =
   assert.equal(await (await router.postSerialized(raw)).text(), raw);
 });
 
-test("CommonJS resolution on Node with require(esm)", async () => {
+test("CommonJS resolution on Node with require(esm)", { skip: !process.features.require_module }, async () => {
   const { createRequire } = await import("node:module");
   assert.equal(createRequire(import.meta.url)("@heyditto/sdk").createRouter, createRouter);
 });

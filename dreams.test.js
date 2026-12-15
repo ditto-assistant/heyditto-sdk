@@ -23,7 +23,7 @@ test("Dreams requests use authenticated Router paths and preserve the request ID
     ...meta, dimensions: 768,
     memories: [{ item_id: "clip", title: "brass", summary: "short", embedding: vector }],
     subjects: [{ ...candidate, description: "horns", embedding: vector }],
-    facts: [fact], facts_enabled: true, failed: [],
+    facts: [{ ...fact, extra: "future field" }], facts_enabled: true, failed: [],
     match_plan: { subjects: {metric: "cosine", top_k: 3, min_score: 0.75}, facts: {match_on: ["topic","entity"]} },
   }, {
     ...meta, refined: 1, deferred: 1, operations: [
@@ -46,6 +46,7 @@ test("Dreams requests use authenticated Router paths and preserve the request ID
   });
   assert.deepEqual(await client.embed(query), embedded);
   const data = await client.extract({ request_id: "abc", items: [{ id: "clip", input: "brass" }] });
+  assert.deepEqual(data.facts, [fact]);
   assert.equal(data.memories[0].embedding.length, 768);
   const result = await client.refine({ request_id: "abc", subject_collisions: [collision], fact_conflicts: [conflict] });
   assert.equal(result.operations.length, 6);
@@ -90,4 +91,10 @@ test("audio and typed chat inputs reject malformed data", () => {
   const client = createRouter("fixture", () => assert.fail());
   assert.throws(() => client.chat({}), { name: "ZodError" });
   assert.throws(() => client.postSerialized(null), TypeError);
+});
+
+test("oversized replies retain their request identity and status", async () => {
+  const api = createDreams("fixture", async () => new Response(new Uint8Array(16 * 1024 * 1024 + 1), {status: 502}));
+  await assert.rejects(api.embed(query), e => e instanceof DreamsError &&
+    e.requestId === "abc" && e.status === 502 && e.code === "response_too_large");
 });

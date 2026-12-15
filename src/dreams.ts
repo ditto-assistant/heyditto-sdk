@@ -58,7 +58,7 @@ export const extractResponse = z.object({
   ...metadata, dimensions: z.literal(768),
   memories: z.array(z.object({ item_id: id, title: z.string(), summary: z.string(), embedding: vector })),
   subjects: z.array(z.object({ candidate_id: id, item_ids: z.array(id), name, description, type: z.string().optional(), embedding: vector })),
-  facts: z.array(fact), facts_enabled: z.boolean(),
+  facts: z.array(z.object(fact.shape)), facts_enabled: z.boolean(),
   failed: z.array(z.object({item_id: id, code: z.string()})).optional(),
   match_plan: z.object({
     subjects: z.object({ metric: z.string(), top_k: count, min_score: z.number() }),
@@ -90,7 +90,7 @@ export class DreamsError extends Error {
   }
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, requestId: string): Promise<unknown> {
   const reader = response.body?.getReader();
   if (!reader) return undefined;
   const decoder = new TextDecoder();
@@ -102,8 +102,8 @@ async function readJson(response: Response): Promise<unknown> {
       if (chunk.done) break;
       remaining -= chunk.value.byteLength;
       if (remaining < 0) {
-        await reader.cancel();
-        throw new RangeError("Dreams response exceeds 16 MiB");
+        void reader.cancel().catch(() => {});
+        throw new DreamsError(response.status, "response_too_large", requestId);
       }
       text += decoder.decode(chunk.value, { stream: true });
     }
@@ -119,7 +119,7 @@ export function createDreams(key: string, transport: Transport = fetch) {
     method: "extract" | "refine" | "embed", request: { request_id: string }, schema: z.ZodType<T>, signal?: AbortSignal,
   ): Promise<T> {
     const response = await post("/dreams/" + method, JSON.stringify(request), 120_000, signal);
-    const json = await readJson(response);
+    const json = await readJson(response, request.request_id);
     const fail = (code: string) => new DreamsError(response.status, code, request.request_id);
     if (!response.ok) throw fail(failure.safeParse(json).data?.error.code ?? "http_error");
     const result = schema.safeParse(json);
