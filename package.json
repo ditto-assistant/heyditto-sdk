@@ -18,6 +18,11 @@
       "types": "./dist/dreams.d.ts",
       "import": "./dist/dreams.js",
       "default": "./dist/dreams.js"
+    },
+    "./artifacts": {
+      "types": "./dist/artifacts.d.ts",
+      "import": "./dist/artifacts.js",
+      "default": "./dist/artifacts.js"
     }
   },
   "files": [
@@ -26,7 +31,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "tsc",
-    "test": "npm run build && node --test index.test.js dreams.test.js",
+    "test": "npm run build && node --test index.test.js dreams.test.js artifacts.test.js",
     "release": "semantic-release"
   },
   "engines": {
