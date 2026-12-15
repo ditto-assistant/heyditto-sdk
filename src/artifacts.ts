@@ -1,0 +1,145 @@
+// Public clients. No secret, persistent token store, or ambient credentials.
+import { z } from "zod";
+
+const api = "https://api.heyditto.ai";
+const base = api + "/app-artifacts/v1";
+const scope = "openid artifacts:app";
+const key = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
+const file = z.object({ title: z.string().trim().min(1).max(80), format: z.string().min(1), data: z.json() });
+const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional() });
+const shared = summary.extend({ shareId: key });
+const opened = summary.extend({ data: z.json() });
+const login = z.object({
+  state: z.string().regex(/^[\w-]{43}$/), verifier: z.string().regex(/^[\w-]{43}$/),
+  createdAt: z.number().int(), url: z.string(),
+});
+export type PendingSignIn = z.infer<typeof login>;
+export type ArtifactInput = { title: string; format: string; data: unknown };
+export type ArtifactSummary = z.infer<typeof summary>;
+export type Artifact = z.infer<typeof opened>;
+
+/** A write succeeded on the previous account. Never retry it automatically. */
+export class ArtifactWriteCompleted extends Error {
+  readonly committed = true;
+  constructor() { super("Write completed on the previous Ditto account. Do not retry."); }
+}
+
+export class DittoArtifactError extends Error {
+  constructor(public readonly status: number) {
+    super("Ditto Files request failed (" + status + ")");
+  }
+}
+
+function encode(bytes: Uint8Array) {
+  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+}
+function random() { return encode(crypto.getRandomValues(new Uint8Array(32))); }
+
+async function request(url: string, init: RequestInit): Promise<unknown> {
+  const res = await fetch(url, {
+    ...init, credentials: "omit", redirect: "error", cache: "no-store",
+    referrerPolicy: "no-referrer", signal: AbortSignal.timeout(30000),
+  });
+  if (!res.ok) throw new DittoArtifactError(res.status);
+  return res.status === 204 ? undefined : res.json();
+}
+
+export class DittoArtifacts {
+  readonly #client: string;
+  readonly #redirect: string;
+  #session?: { token: string; expires: number } | undefined;
+  #generation = 0;
+
+  constructor(clientId: string, redirectURI: string) {
+    this.#client = key.parse(clientId);
+    const uri = new URL(redirectURI);
+    if (uri.protocol !== "https:" || uri.username || uri.password || uri.search || uri.hash)
+      throw new Error("Register a dedicated HTTPS callback without query or fragment");
+    this.#redirect = uri.href;
+  }
+
+  async beginSignIn(): Promise<PendingSignIn> {
+    const state = random(), verifier = random();
+    const challenge = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier));
+    const url = new URL("/authorize", api);
+    url.search = new URLSearchParams({
+      client_id: this.#client, redirect_uri: this.#redirect, response_type: "code",
+      scope, state, code_challenge_method: "S256", code_challenge: encode(new Uint8Array(challenge)),
+    }).toString();
+    return { state, verifier, createdAt: Date.now(), url: url.href };
+  }
+
+  // Pass the pending request from your own tab or main process, never from the callback.
+  async finishSignIn(pending: PendingSignIn, callbackURL: string): Promise<void> {
+    const { state, verifier, createdAt } = login.parse(pending);
+    const callback = new URL(callbackURL);
+    const params = new URLSearchParams(callback.search);
+    callback.search = "";
+    const code = params.get("code");
+    const age = Date.now() - createdAt;
+    if (callback.href !== this.#redirect || age < 0 || age > 600000 ||
+        !code || params.getAll("code").length !== 1 || params.has("error") ||
+        params.getAll("state").length !== 1 || params.get("state") !== state ||
+        (params.has("iss") && params.get("iss") !== api))
+      throw new Error("Invalid or expired Ditto sign-in response");
+    const generation = ++this.#generation;
+    const grant = z.object({
+      access_token: z.string().regex(/^[!-~]+$/), expires_in: z.number().int().positive(),
+      token_type: z.string().regex(/^Bearer$/i), scope: z.string(),
+    }).parse(await request(api + "/token", {
+      method: "POST", body: new URLSearchParams({
+        grant_type: "authorization_code", client_id: this.#client, code,
+        redirect_uri: this.#redirect, code_verifier: verifier,
+      }),
+    }));
+    if (generation !== this.#generation || !scope.split(" ").every(s => grant.scope.split(" ").includes(s)))
+      throw new Error("Ditto Files sign-in cancelled or permission missing");
+    this.#session = { token: grant.access_token, expires: Date.now() + 1000 * grant.expires_in };
+  }
+
+  get signedIn(): boolean { return Date.now() < (this.#session?.expires ?? 0); }
+  signOut(): void { this.#generation++; this.#session = undefined; }
+
+  async #private(path: string, method = "GET", body?: unknown) {
+    const session = this.#session;
+    if (!session || !this.signedIn) throw new DittoArtifactError(401);
+    const headers = new Headers({ Authorization: "Bearer " + session.token });
+    const init: RequestInit = { method, headers };
+    if (body !== undefined) {
+      headers.set("Content-Type", "application/json");
+      init.body = JSON.stringify(body);
+    }
+    try {
+      const data = await request(base + path, init);
+      if (this.#session !== session) {
+        if (method !== "GET") throw new ArtifactWriteCompleted();
+        throw new DittoArtifactError(401);
+      }
+      return data;
+    } catch (err) {
+      if (this.#session === session && err instanceof DittoArtifactError && err.status === 401) this.signOut();
+      throw err;
+    }
+  }
+
+  async list(): Promise<ArtifactSummary[]> {
+    return z.object({ items: z.array(summary) }).parse(await this.#private("/files")).items;
+  }
+  async open(id: string): Promise<Artifact> {
+    return opened.parse(await this.#private("/files/" + key.parse(id)));
+  }
+  async save(input: ArtifactInput): Promise<ArtifactSummary> {
+    return summary.parse(await this.#private("/files", "POST", file.parse(input)));
+  }
+  async share(input: ArtifactInput): Promise<ArtifactSummary & { shareId: string }> {
+    return shared.parse(await this.#private("/shares", "POST", {
+      ...file.parse(input), visibility: "unlisted", allowRemix: true,
+    }));
+  }
+  async revoke(shareId: string): Promise<void> {
+    await this.#private("/shares/" + key.parse(shareId), "DELETE");
+  }
+  async readShare(shareId: string): Promise<ArtifactInput> {
+    return file.parse(await request(base + "/shares/" + key.parse(shareId), {}));
+  }
+}

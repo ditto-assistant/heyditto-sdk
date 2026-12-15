@@ -89,3 +89,37 @@ function preview(userText) {
 The model can request a form with an empty object. It cannot supply report contents. The host collects up to 2,000 characters directly from the user, shows the destination and asks before sharing. The SDK has no submission endpoint. Keep chat history, recordings and logs separate.
 
 Run `npm ci`, `npm run check` and `npm test` for the offline fixtures. Releases use conventional commits on main and npm trusted publishing.
+
+## Sign in and use Ditto Files
+
+The app artifact API requires an enabled public app, a verified HTTPS callback
+and explicit `artifacts:app` consent. Availability is limited to registered
+formats and origins. No Router key, client secret or background access is needed.
+
+```ts
+import { DittoArtifacts } from "@heyditto/sdk/artifacts";
+
+const files = new DittoArtifacts(clientId, "https://music.example/callback");
+// When the musician chooses Sign in
+const request = await files.beginSignIn();
+sessionStorage.setItem("pending", JSON.stringify(request));
+location.assign(request.url);
+
+// On return, before loading any other resources
+const pending = JSON.parse(sessionStorage.getItem("pending") ?? "null");
+sessionStorage.removeItem("pending");
+const callback = location.href;
+history.replaceState(null, "", "/callback");
+await files.finishSignIn(pending, callback);
+const saved = await files.save({title, format, data});
+const copy = await files.open(saved.id);
+```
+
+Keep the verifier in the initiating tab or native main process. Never log the
+callback or accept pending state from the redirect. Sign-out drops the in-memory
+session. Disconnect the app in Ditto to revoke the grant. Reconnect after expiry.
+A save creates a new private file. Call `list()` to browse files. Only after
+the creator confirms that anyone with the link can copy the loop, call
+`share({title, format, data})` with a supported loop export. Use `readShare(shareId)`
+without signing in. Validate the returned format before playback. Save an edited
+copy with `save`. A creator can `revoke(shareId)` to stop subsequent reads.
