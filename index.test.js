@@ -46,11 +46,28 @@ test("reject invalid feedback calls and isolate separate hosts", () => {
 });
 
 test("send prevalidated bytes once and return error responses to the host", async () => {
-  const body = '{ "model": "demo", "messages": [] }';
+  const body = '{ "model": "demo", "messages": [{"role":"user","content":"hello"}] }';
   const router = createRouter("fixture", async (_, init) => {
     assert.equal(init.body, body);
     assert.equal(init.credentials, "omit");
     return new Response(null, { status: 429 });
   });
   assert.equal((await router.postSerialized(body)).status, 429);
+});
+
+test("named parameterless tools and assistant calls without content", async () => {
+  const request = {
+    model: "fixture", tools: [{ type: "function", function: { name: "status" } }],
+    tool_choice: { type: "function", function: { name: "status" } },
+    messages: [{ role: "assistant", tool_calls: [{ id: "call", type: "function", function: { name: "status", arguments: "{}" } }] }],
+  };
+  const router = createRouter("fixture", async (_, init) => new Response(init.body));
+  assert.deepEqual(await (await router.chat(request)).json(), request);
+  const raw = '{ "messages": [{"content": [{"type":"text","text":"test","cache_control":{}}]}] }';
+  assert.equal(await (await router.postSerialized(raw)).text(), raw);
+});
+
+test("CommonJS resolution on Node with require(esm)", async () => {
+  const { createRequire } = await import("node:module");
+  assert.equal(createRequire(import.meta.url)("@heyditto/sdk").createRouter, createRouter);
 });

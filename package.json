@@ -1,12 +1,51 @@
 {
   "name": "@heyditto/sdk",
   "version": "0.1.0",
-  "description": "Ditto Router, audio prompts and interactive feedback tools for JavaScript and TypeScript apps",
+  "description": "Typed Ditto Router, audio, feedback and Dreams memory tools for apps",
   "license": "MIT",
-  "repository": "github:ditto-assistant/heyditto-sdk",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ditto-assistant/heyditto-sdk.git"
+  },
   "type": "module",
-  "exports": { ".": { "types": "./index.d.ts", "default": "./index.js" } },
-  "files": ["index.js", "index.d.ts"],
-  "scripts": { "test": "node --test" },
-  "engines": { "node": ">=22" }
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./dreams": {
+      "types": "./dist/dreams.d.ts",
+      "import": "./dist/dreams.js",
+      "default": "./dist/dreams.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "check": "tsc --noEmit",
+    "build": "tsc",
+    "test": "npm run build && node --test index.test.js dreams.test.js",
+    "release": "semantic-release"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "publishConfig": {
+    "access": "public"
+  },
+  "dependencies": {
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "@semantic-release/commit-analyzer": "^13.0.1",
+    "@semantic-release/github": "^12.0.9",
+    "@semantic-release/npm": "^13.1.5",
+    "@semantic-release/release-notes-generator": "^14.1.1",
+    "semantic-release": "^25.0.5"
+  }
 }

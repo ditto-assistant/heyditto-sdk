@@ -1,5 +1,5 @@
 name: SDK
-on: [pull_request, push]
+on: pull_request
 permissions:
   contents: read
 jobs:
@@ -9,8 +9,11 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
         with:
-          node-version: 22
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - run: npm ci --ignore-scripts
+      - run: npm run check
       - run: npm test
       - run: npm pack --dry-run
