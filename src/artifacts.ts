@@ -6,7 +6,7 @@ const base = api + "/app-artifacts/v1";
 const scope = "openid artifacts:app";
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const file = z.object({ title: z.string().trim().min(1).max(80), format: z.string().min(1), data: z.json() });
-const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional() });
+const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional(), handle: z.string().min(1).optional() });
 const shared = summary.extend({ shareId: key });
 const opened = summary.extend({ data: z.json() });
 const login = z.object({
@@ -152,9 +152,7 @@ export class DittoArtifacts {
       readLink: async (url: string) => {
         const id = url.slice(url.lastIndexOf("/") + 1);
         if (url !== shareUrl(id)) throw new TypeError("Expected a Ditto artifact URL");
-        const doc = file.extend({ clientId: key }).parse(await request(shareUrl(id), {}));
-        if (doc.clientId !== this.#client) throw new TypeError("Unexpected artifact app");
-        return read(doc);
+        return read(await this.readEdition(id));
       },
       revoke: (shareId: string) => this.revoke(shareId),
     };
@@ -176,6 +174,13 @@ export class DittoArtifacts {
   }
   async revoke(shareId: string): Promise<void> {
     await this.#private("/shares/" + key.parse(shareId), "DELETE");
+  }
+  /** An anonymous read bound to the registered application, including attribution when published. */
+  async readEdition(shareId: string) {
+    const doc = file.extend({ clientId: key, handle: z.string().min(1).optional() })
+      .parse(await request(base + "/shares/" + key.parse(shareId), {}));
+    if (doc.clientId !== this.#client) throw new TypeError("Unexpected artifact app");
+    return doc;
   }
   async readShare(shareId: string): Promise<ArtifactInput> {
     return file.parse(await request(base + "/shares/" + key.parse(shareId), {}));
