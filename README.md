@@ -123,3 +123,33 @@ the creator confirms that anyone with the link can copy the loop, call
 `share({title, format, data})` with a supported loop export. Use `readShare(shareId)`
 without signing in. Validate the returned format before playback. Save an edited
 copy with `save`. A creator can `revoke(shareId)` to stop subsequent reads.
+
+### Managed JSON artifacts
+
+An enabled Ditto app with an artifacts grant can use Ditto as its file store.
+The host needs no database, bucket, upload server or service key. It still
+provides a registered callback and any custom interactive viewer. The link
+below serves JSON. Ditto does not execute an app's HTML or JavaScript.
+
+```ts
+// Use the signed-in files client above.
+type Score = { tempo: number };
+const scores = files.collection("example.score.v1", (data): data is Score =>
+  typeof data === "object" && data !== null && "tempo" in data &&
+  typeof data.tempo === "number" && Number.isFinite(data.tempo)
+);
+const saved = await scores.save("Take one", {tempo: 118});
+const take = await scores.open(saved.id);
+const recent = await scores.list(); // matching documents in the latest 100 app files
+
+// Run only after the user agrees that anyone with the URL can read and copy it.
+const edition = await scores.publish(take.title, take.data);
+const copy = await scores.readLink(edition.url); // also works signed out
+await scores.revoke(edition.shareId); // stops future reads, leaves copies intact
+```
+
+Use a dotted, lower-case format with a version and an object up to 1 MiB
+serialized as UTF-8 JSON. Validate the entire payload before using it. Treat
+public data as untrusted. The URL is a bearer link, so keep it out of logs.
+Each save or publication creates a snapshot. Existing app-specific formats
+can have additional restrictions, including private-only files.
