@@ -6,7 +6,7 @@ const base = api + "/app-artifacts/v1";
 const scope = "openid artifacts:app";
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const file = z.object({ title: z.string().trim().min(1).max(80), format: z.string().min(1), data: z.json() });
-const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional() });
+const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional(), handle: z.string().min(1).optional() });
 const shared = summary.extend({ shareId: key });
 const opened = summary.extend({ data: z.json() });
 const login = z.object({
@@ -122,6 +122,42 @@ export class DittoArtifacts {
     }
   }
 
+  /** Bind a private collection and its unlisted editions to one document format.
+   * Supply a validator, not a migration or a transform. No hosting keys required. */
+  collection<T extends object>(format: string, validate: (value: unknown) => value is T) {
+    z.string().max(96).regex(/^[a-z][a-z0-9_-]*(\.[a-z][a-z0-9_-]*)+$/).parse(format);
+    const check = (value: unknown): T => {
+      if (!value || typeof value !== "object" || Array.isArray(value) || !validate(value))
+        throw new TypeError("Unexpected artifact data");
+      return value;
+    };
+    const input = (title: string, data: T) => {
+      const json = JSON.stringify(z.json().parse(data));
+      if (new TextEncoder().encode(json).length > 1048576) throw new RangeError("Artifact exceeds 1 MiB");
+      return { title, format, data: check(JSON.parse(json)) };
+    };
+    const read = (doc: ArtifactInput) => {
+      if (doc.format !== format) throw new TypeError("Unexpected artifact format");
+      return { title: doc.title, format, data: check(doc.data) };
+    };
+    const shareUrl = (id: string) => base + "/shares/" + key.parse(id);
+    return {
+      list: async () => (await this.list()).filter(doc => doc.format === format),
+      save: (title: string, data: T) => this.save(input(title, data)),
+      open: async (id: string) => read(await this.open(id)),
+      publish: async (title: string, data: T) => {
+        const saved = await this.share(input(title, data));
+        return { ...saved, url: shareUrl(saved.shareId) };
+      },
+      readLink: async (url: string) => {
+        const id = url.slice(url.lastIndexOf("/") + 1);
+        if (url !== shareUrl(id)) throw new TypeError("Expected a Ditto artifact URL");
+        return read(await this.readEdition(id));
+      },
+      revoke: (shareId: string) => this.revoke(shareId),
+    };
+  }
+
   async list(): Promise<ArtifactSummary[]> {
     return z.object({ items: z.array(summary) }).parse(await this.#private("/files")).items;
   }
@@ -138,6 +174,13 @@ export class DittoArtifacts {
   }
   async revoke(shareId: string): Promise<void> {
     await this.#private("/shares/" + key.parse(shareId), "DELETE");
+  }
+  /** An anonymous read bound to the registered application, including attribution when published. */
+  async readEdition(shareId: string) {
+    const doc = file.extend({ clientId: key, handle: z.string().min(1).optional() })
+      .parse(await request(base + "/shares/" + key.parse(shareId), {}));
+    if (doc.clientId !== this.#client) throw new TypeError("Unexpected artifact app");
+    return doc;
   }
   async readShare(shareId: string): Promise<ArtifactInput> {
     return file.parse(await request(base + "/shares/" + key.parse(shareId), {}));
