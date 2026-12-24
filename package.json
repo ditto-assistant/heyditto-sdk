@@ -23,6 +23,11 @@
       "types": "./dist/artifacts.d.ts",
       "import": "./dist/artifacts.js",
       "default": "./dist/artifacts.js"
+    },
+    "./profiles": {
+      "types": "./dist/profiles.d.ts",
+      "import": "./dist/profiles.js",
+      "default": "./dist/profiles.js"
     }
   },
   "files": [
@@ -31,7 +36,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "tsc",
-    "test": "npm run build && node --test index.test.js dreams.test.js artifacts.test.js",
+    "test": "npm run build && node --test index.test.js dreams.test.js artifacts.test.js profiles.test.js",
     "release": "semantic-release"
   },
   "engines": {

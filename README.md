@@ -153,3 +153,25 @@ serialized as UTF-8 JSON. Validate the entire payload before using it. Treat
 public data as untrusted. The URL is a bearer link, so keep it out of logs.
 Each save or publication creates a snapshot. Existing app-specific formats
 can have additional restrictions, including private-only files.
+
+### Creator profiles
+
+Reuse the existing Ditto username across applications. Request profile consent
+only when a signed-in creator needs to see their own handle. In a desktop main
+process, use the usual Ditto Files sign-in flow with this client.
+
+```ts
+import { DittoProfiles, DittoArtifacts } from "@heyditto/sdk";
+const files = new DittoArtifacts(clientId, callbackURL, { profile: true });
+// After finishSignIn
+const handle = await files.myHandle();
+if (handle) {
+  const profile = await DittoProfiles.get(handle);
+  console.log(DittoProfiles.url(handle), profile?.bio, profile?.links);
+}
+```
+
+For other OIDC clients use DittoProfiles.fromUserInfo with verified profile
+claims. Anonymous get returns null for an unknown handle. Treat links as public
+user input. Verify ownership with the artifact service before giving credit.
+Never populate a profile by enumerating a creator’s unlisted or private files.
