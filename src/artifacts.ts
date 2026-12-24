@@ -1,4 +1,5 @@
 // Public clients. No secret, persistent token store, or ambient credentials.
+import { DittoProfiles } from "./profiles.js";
 import { z } from "zod";
 
 const api = "https://api.heyditto.ai";
@@ -45,12 +46,14 @@ async function request(url: string, init: RequestInit): Promise<unknown> {
 }
 
 export class DittoArtifacts {
+  readonly #scope: string;
   readonly #client: string;
   readonly #redirect: string;
   #session?: { token: string; expires: number } | undefined;
   #generation = 0;
 
-  constructor(clientId: string, redirectURI: string) {
+  constructor(clientId: string, redirectURI: string, options?: { profile?: boolean }) {
+    this.#scope = options?.profile ? scope + " profile" : scope;
     this.#client = key.parse(clientId);
     const uri = new URL(redirectURI);
     if (uri.protocol !== "https:" || uri.username || uri.password || uri.search || uri.hash)
@@ -64,7 +67,7 @@ export class DittoArtifacts {
     const url = new URL("/authorize", api);
     url.search = new URLSearchParams({
       client_id: this.#client, redirect_uri: this.#redirect, response_type: "code",
-      scope, state, code_challenge_method: "S256", code_challenge: encode(new Uint8Array(challenge)),
+      scope: this.#scope, state, code_challenge_method: "S256", code_challenge: encode(new Uint8Array(challenge)),
     }).toString();
     return { state, verifier, createdAt: Date.now(), url: url.href };
   }
@@ -92,7 +95,7 @@ export class DittoArtifacts {
         redirect_uri: this.#redirect, code_verifier: verifier,
       }),
     }));
-    if (generation !== this.#generation || !scope.split(" ").every(s => grant.scope.split(" ").includes(s)))
+    if (generation !== this.#generation || !this.#scope.split(" ").every(s => grant.scope.split(" ").includes(s)))
       throw new Error("Ditto Files sign-in cancelled or permission missing");
     this.#session = { token: grant.access_token, expires: Date.now() + 1000 * grant.expires_in };
   }
@@ -110,7 +113,7 @@ export class DittoArtifacts {
       init.body = JSON.stringify(body);
     }
     try {
-      const data = await request(base + path, init);
+      const data = await request(path === "/userinfo" ? api + path : base + path, init);
       if (this.#session !== session) {
         if (method !== "GET") throw new ArtifactWriteCompleted();
         throw new DittoArtifactError(401);
@@ -156,6 +159,12 @@ export class DittoArtifacts {
       },
       revoke: (shareId: string) => this.revoke(shareId),
     };
+  }
+
+  /** Requires explicit profile consent at sign-in. Returns only the Ditto handle. */
+  async myHandle(): Promise<string | null> {
+    if (this.#scope === scope) throw new Error("Enable profile access before sign-in");
+    return DittoProfiles.fromUserInfo(await this.#private("/userinfo"));
   }
 
   async list(): Promise<ArtifactSummary[]> {
