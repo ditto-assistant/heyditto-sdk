@@ -88,7 +88,15 @@ function preview(userText) {
 
 The model can request a form with an empty object. It cannot supply report contents. The host collects up to 2,000 characters directly from the user, shows the destination and asks before sharing. The SDK has no submission endpoint. Keep chat history, recordings and logs separate.
 
-Run `npm ci`, `npm run check` and `npm test` for the offline fixtures. Releases use conventional commits on main and npm trusted publishing.
+Run `npm ci`, `npm run check` and `npm test` for the offline fixtures. Releases use conventional commits on main.
+
+## Releases
+
+Merging a releasable commit to `main` runs `.github/workflows/publish.yml` in two jobs. `version` runs semantic-release, tags the version, creates the GitHub release and packs the tarball. It has no npm access. `stage` can reach npm through OIDC, but only downloads that tarball and runs `npm stage publish`. It never installs dependencies or runs package scripts.
+
+A staged version is not public. A maintainer approves it with 2FA on the package page on npmjs.com, or with `npm stage list` and `npm stage approve <stage-id>`. Compare the SHA-512 in the run summary with `npm stage download <stage-id>` first. The tag and GitHub release exist before approval.
+
+If `stage` fails, fix the cause and re-run only that job. Do not publish by hand or add an npm token. If you reject a version, land another `fix:` commit to release the next one.
 
 ## Sign in and use Ditto Files
 
