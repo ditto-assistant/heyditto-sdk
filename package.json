@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "Typed Ditto Router, audio, feedback and Dreams memory tools for apps",
   "license": "MIT",
+  "homepage": "https://heyditto.ai",
+  "bugs": "https://github.com/ditto-assistant/heyditto-sdk/issues",
+  "keywords": ["ditto", "ai-memory", "agents", "dreams", "router", "typescript"],
+  "sideEffects": false,
   "repository": {
     "type": "git",
     "url": "git+https://github.com/ditto-assistant/heyditto-sdk.git"
