@@ -7,8 +7,11 @@ const base = api + "/app-artifacts/v1";
 const scope = "openid artifacts:app";
 const key = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/);
 const file = z.object({ title: z.string().trim().min(1).max(80), format: z.string().min(1), data: z.json() });
-const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional(), handle: z.string().min(1).optional() });
+const summary = file.omit({ data: true }).extend({ id: key, shareId: key.optional(), handle: z.string().min(1).optional(),
+  revision: z.number().int().positive().optional(), updatedAt: z.string().min(1).optional() });
 const shared = summary.extend({ shareId: key });
+const updated = shared.extend({ revision: z.number().int().positive(), updatedAt: z.string().min(1) });
+const update = file.extend({ ifRevision: z.number().int().positive().optional() });
 const opened = summary.extend({ data: z.json() });
 const login = z.object({
   state: z.string().regex(/^[\w-]{43}$/), verifier: z.string().regex(/^[\w-]{43}$/),
@@ -17,6 +20,9 @@ const login = z.object({
 export type PendingSignIn = z.infer<typeof login>;
 export type ArtifactInput = { title: string; format: string; data: unknown };
 export type ArtifactSummary = z.infer<typeof summary>;
+/** Set ifRevision to refuse the update when someone published a newer revision. */
+export type ArtifactUpdate = ArtifactInput & { ifRevision?: number | undefined };
+export type UpdatedArtifact = z.infer<typeof updated>;
 export type Artifact = z.infer<typeof opened>;
 
 /** A write succeeded on the previous account. Never retry it automatically. */
@@ -152,6 +158,11 @@ export class DittoArtifacts {
         const saved = await this.share(input(title, data));
         return { ...saved, url: shareUrl(saved.shareId) };
       },
+      /** Replace a published document. Its URL stays the same. */
+      update: async (shareId: string, title: string, data: T, options?: { ifRevision?: number | undefined }) => {
+        const saved = await this.updateShare(shareId, { ...input(title, data), ifRevision: options?.ifRevision });
+        return { ...saved, url: shareUrl(saved.shareId) };
+      },
       readLink: async (url: string) => {
         const id = url.slice(url.lastIndexOf("/") + 1);
         if (url !== shareUrl(id)) throw new TypeError("Expected a Ditto artifact URL");
@@ -180,6 +191,17 @@ export class DittoArtifacts {
     return shared.parse(await this.#private("/shares", "POST", {
       ...file.parse(input), visibility: "unlisted", allowRemix: true,
     }));
+  }
+  /** Replace the title and data behind a published link. The link and file id
+   * stay the same, and readers get the new version on their next load. Only the
+   * publishing account can update, through the same app and in the same format.
+   * Rejects with status 404 for a revoked or unknown link and 409 when
+   * ifRevision is stale. Repeating an update that already landed is harmless. */
+  async updateShare(shareId: string, input: ArtifactUpdate): Promise<UpdatedArtifact> {
+    const id = key.parse(shareId);
+    const saved = updated.parse(await this.#private("/shares/" + id, "PUT", update.parse(input)));
+    if (saved.shareId !== id) throw new TypeError("Unexpected artifact link");
+    return saved;
   }
   async revoke(shareId: string): Promise<void> {
     await this.#private("/shares/" + key.parse(shareId), "DELETE");
