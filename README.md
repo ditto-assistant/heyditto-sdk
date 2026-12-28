@@ -132,6 +132,24 @@ the creator confirms that anyone with the link can copy the loop, call
 without signing in. Validate the returned format before playback. Save an edited
 copy with `save`. A creator can `revoke(shareId)` to stop subsequent reads.
 
+To publish a new version without changing the link, call `updateShare`:
+
+```ts
+const page = await files.share({title, format, data});
+const next = await files.updateShare(page.shareId, {
+  title, format, data: changed, ifRevision: page.revision, // optional
+});
+// next.shareId and next.id are unchanged. next.revision went up.
+```
+
+It replaces the whole document. Readers get the new version on their next load.
+Only the account that published the page can update it, through the same app and
+in the same format. Pages published with earlier SDK versions can be updated too.
+A failed update leaves the old version up. `DittoArtifactError.status` is 404 when
+the page was revoked or isn't this account's, and 409 when `ifRevision` is stale.
+Without `ifRevision`, the last update wins. Repeating an update that already landed
+returns the current revision.
+
 ### Managed JSON artifacts
 
 An enabled Ditto app with an artifacts grant can use Ditto as its file store.
@@ -153,13 +171,14 @@ const recent = await scores.list(); // matching documents in the latest 100 app 
 // Run only after the user agrees that anyone with the URL can read and copy it.
 const edition = await scores.publish(take.title, take.data);
 const copy = await scores.readLink(edition.url); // also works signed out
+await scores.update(edition.shareId, "Take two", {tempo: 122}); // same URL
 await scores.revoke(edition.shareId); // stops future reads, leaves copies intact
 ```
 
 Use a dotted, lower-case format with a version and an object up to 1 MiB
 serialized as UTF-8 JSON. Validate the entire payload before using it. Treat
 public data as untrusted. The URL is a bearer link, so keep it out of logs.
-Each save or publication creates a snapshot. Existing app-specific formats
+Each `save` or `publish` creates a snapshot. `update` replaces a published one. Existing app-specific formats
 can have additional restrictions, including private-only files.
 
 ### Creator profiles

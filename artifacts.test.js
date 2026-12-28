@@ -117,3 +117,45 @@ test("typed collections separate private saves, unlisted links and anonymous rea
   await notes.revoke(edition.shareId);
   await assert.rejects(guest.readLink(edition.url),{status:404});
 });
+
+test("updates a published page without changing its link", async t => {
+  const files = app(), p = await files.beginSignIn();
+  const calls = [];
+  let status = 200, shareId = "link";
+  t.mock.method(globalThis,"fetch",async (url,init) => {
+    if (url.endsWith("/token")) return Response.json(grant);
+    calls.push({url,init});
+    if (status !== 200) return new Response(null,{status});
+    if (init.method === "POST") return Response.json({...file,id:"one",shareId}); // a server without revisions
+    return Response.json({title:file.title,format:file.format,id:"one",shareId,revision:2,updatedAt:"2026-12-28T00:00:00Z"});
+  });
+  await assert.rejects(files.updateShare("link",file),{status:401});
+  assert.equal(calls.length,0);
+  await files.finishSignIn(p,callback(p));
+  const page = await files.share(file);
+  assert.equal(page.revision,undefined);
+  const next = await files.updateShare(page.shareId,{...file,ifRevision:1,visibility:"public"});
+  assert.deepEqual([next.id,next.shareId,next.revision],["one","link",2]);
+  assert.equal(calls.at(-1).init.method,"PUT");
+  assert.ok(calls.at(-1).url.endsWith("/app-artifacts/v1/shares/link"));
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body),{...file,ifRevision:1});
+  await files.updateShare("link",file);
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body),file);
+
+  const before = calls.length;
+  await assert.rejects(files.updateShare("../files",file));
+  await assert.rejects(files.updateShare("link",{...file,ifRevision:0}));
+  assert.equal(calls.length,before);
+
+  const loops = files.collection(file.format,d=>typeof d.bpm==="number");
+  const edition = await loops.publish(file.title,file.data);
+  const changed = await loops.update(edition.shareId,"Bass 2",{bpm:140},{ifRevision:2});
+  assert.equal(changed.url,edition.url);
+  assert.deepEqual(JSON.parse(calls.at(-1).init.body),{title:"Bass 2",format:file.format,data:{bpm:140},ifRevision:2});
+  await assert.rejects(loops.update("link","bad",{}),TypeError);
+
+  shareId = "elsewhere";
+  await assert.rejects(files.updateShare("link",file),/link/);
+  for (status of [404,409]) await assert.rejects(files.updateShare("link",file),{status});
+  assert.equal(files.signedIn,true);
+});
