@@ -13,22 +13,17 @@ import { createDreams } from "@heyditto/sdk/dreams";
 
 const dreams = createDreams(process.env.DITTO_ROUTER_KEY!);
 const result = await dreams.extract({
-  request_id: crypto.randomUUID(),
   items: [{ id: "idea-1", input: "Keep the shuffle on the hi-hats." }],
 });
-const query = await dreams.embed({
-  request_id: crypto.randomUUID(),
-  texts: ["drum timing"],
-});
+const query = await dreams.embed({ texts: ["drum timing"] });
 ```
 
-Use the returned memory vectors and query vectors with your database. Check the embedding model and dimensions before searching. Each API call needs a fresh request ID. Review failed items in the extract result.
+Use the returned memory vectors and query vectors with your database. Check the embedding model and dimensions before searching. The SDK creates a request ID for each call and returns it as `request_id`. To use your own, pass a fresh `request_id` with each call. Review failed items in the extract result.
 
 To resolve a collision, pass the candidate and relevant records from the same user and space. Inspect the returned operations before applying any changes.
 
 ```ts
 const response = await dreams.refine({
-  request_id: crypto.randomUUID(),
   subject_collisions: [{
     candidate: { candidate_id: "new-1", name: "Percussion", item_ids: ["idea-1"] },
     priors: [{ id: "existing-1", name: "Drums" }],

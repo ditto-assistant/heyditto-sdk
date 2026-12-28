@@ -53,6 +53,28 @@ test("Dreams requests use authenticated Router paths and preserve the request ID
   assert.deepEqual(calls, ["embed","extract","refine"].map(m => "https://router.heyditto.ai/v1/dreams/" + m));
 });
 
+test("omitted request IDs are generated per call and correlate replies and errors", async () => {
+  const sent = [];
+  const client = createDreams("fixture", async (url, init) => {
+    const { request_id } = JSON.parse(init.body);
+    sent.push(request_id);
+    if (url.endsWith("/embed")) return Response.json({ ...embedded, request_id });
+    if (url.endsWith("/refine")) return Response.json({ ...meta, request_id, refined: 0, deferred: 0, operations: [] });
+    return Response.json({}, { status: 503 });
+  });
+  const input = { texts: ["muted brass"] };
+  assert.equal((await client.embed(input)).request_id, sent[0]);
+  assert.equal((await client.embed(input)).request_id, sent[1]);
+  assert.equal((await client.refine({ subject_collisions: [collision] })).request_id, sent[2]);
+  await assert.rejects(client.extract({ items: [{ id: "clip", input: "brass" }] }),
+    e => e instanceof DreamsError && e.requestId === sent[3]);
+  assert.equal(new Set(sent).size, 4);
+  for (const id of sent) assert.match(id, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(input, { texts: ["muted brass"] });
+  await assert.rejects(client.embed({ ...input, request_id: " " }), { name: "ZodError" });
+  assert.equal(sent.length, 4);
+});
+
 test("invalid inputs are rejected before the transport sees any content", async () => {
   let requests = 0;
   const client = createDreams("fixture", async () => { requests++; throw new Error(); });
