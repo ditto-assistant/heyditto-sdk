@@ -22,7 +22,8 @@ const item = z.strictObject({
   return !!text.trim() && encoder.encode(text).length <= 32768;
 }, "Expected 1–32768 bytes of input and output combined");
 
-const scope = { request_id: id, space: z.string().optional() };
+const requestId = id.default(() => crypto.randomUUID());
+const scope = { request_id: requestId, space: z.string().optional() };
 export const extractRequest = z.strictObject({
   ...scope, items: z.array(item).min(1).max(20), facts: z.boolean().optional(),
   known_fact_keys: z.array(z.strictObject({ ...factFields, value: bytes(512).optional() })).max(60).optional(),
@@ -45,7 +46,7 @@ export const refineRequest = z.strictObject({
   subject_collisions: z.array(collision).max(50).optional(),
   fact_conflicts: z.array(conflict).max(100).optional(),
 }).refine(r => !!(r.subject_collisions?.length || r.fact_conflicts?.length), "Expected collisions or conflicts");
-export const embedRequest = z.strictObject({ request_id: id, texts: z.array(nonblank(8192)).min(1).max(64) });
+export const embedRequest = z.strictObject({ request_id: requestId, texts: z.array(nonblank(8192)).min(1).max(64) });
 
 const metadata = {
   request_id: id, embedding_model: z.string().min(1),
