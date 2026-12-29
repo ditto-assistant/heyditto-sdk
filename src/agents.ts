@@ -142,6 +142,15 @@ function parseAgentStreamEvent(
   status: number,
   requestId?: string,
 ): AgentStreamEvent | undefined {
+  if (
+    eventName !== "turn.started" &&
+    eventName !== "turn.delta" &&
+    eventName !== "turn.completed" &&
+    eventName !== "turn.failed"
+  ) {
+    // Forward-compatible: ignore unknown future SSE event types (even with non-JSON data like [DONE] or ping).
+    return undefined;
+  }
   let decoded: unknown;
   try {
     decoded = JSON.parse(rawData);
@@ -169,9 +178,6 @@ function parseAgentStreamEvent(
       if (!parsed.success) throw new DittoApiError(status, "invalid_stream_event", requestId);
       return { event: "turn.failed", data: parsed.data };
     }
-    default:
-      // Forward-compatible: ignore unknown future SSE event types.
-      return undefined;
   }
 }
 

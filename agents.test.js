@@ -40,8 +40,10 @@ test("createAgents handles sync send, async send + getTurn, and typed SSE stream
           'event: turn.started\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1"}\n\n',
           ': keepalive comment\n',
           'event: turn.delta\ndata: {"turn_id":"t_1","delta":"Hello "}\n\nevent: turn.delta\ndata: {"turn_id":"t_1","delta":"SN118!"}\n\n',
+          'event: ping\ndata: ok\n\n',
           'event: future.metric\ndata: {"ignored":true}\n\n',
           'event: turn.completed\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1","output":"Hello SN118!","usage":{"credits":5}}\n\n',
+          'event: done\ndata: [DONE]\n\n',
         ]);
       }
       if (req.mode === "async") {
