@@ -67,10 +67,27 @@ export const agentWebhookEventSchema = z.enum([
 ]);
 export type AgentWebhookEvent = z.output<typeof agentWebhookEventSchema>;
 
+export const agentScopeSchema = z.enum(["readonly", "readwrite"]);
+export type AgentScope = z.output<typeof agentScopeSchema>;
+
+export const agentTurnStatusSchema = z.enum(["queued", "running", "completed", "failed"]);
+export type AgentTurnStatus = z.output<typeof agentTurnStatusSchema>;
+
 export const agentTurnUsageSchema = z.object({
-  credits: z.number().int().nonnegative(),
+  input_tokens: z.number().int().nonnegative().optional(),
+  output_tokens: z.number().int().nonnegative().optional(),
+  total_tokens: z.number().int().nonnegative().optional(),
+  credits_used: z.number().nonnegative().optional(),
 });
 export type AgentTurnUsage = z.output<typeof agentTurnUsageSchema>;
+
+export const agentTurnErrorSchema = z.object({
+  code: z.string().optional(),
+  message: z.string(),
+  ref: z.string().optional(),
+  retryable: z.boolean().optional(),
+});
+export type AgentTurnError = z.output<typeof agentTurnErrorSchema>;
 
 export const sendAgentTurnRequest = z.strictObject({
   agentId: nonblank(128),
@@ -78,9 +95,12 @@ export const sendAgentTurnRequest = z.strictObject({
   threadId: nonblank(128).optional(),
   externalUserId: nonblank(128).optional(),
   mode: z.enum(["sync", "async"]).optional(),
-  webhookUrl: httpsUrl.optional(),
+  waitSeconds: z.int().min(1).max(300).optional(),
+  outputSchema: z.record(z.string(), z.unknown()).optional(),
   clientMessageId: nonblank(128).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  webhookUrl: httpsUrl.optional(),
+  webhookSecret: nonblank(512).optional(),
+  kg: nonblank(128).optional(),
 });
 export type SendAgentTurnInput = z.input<typeof sendAgentTurnRequest>;
 
@@ -89,9 +109,12 @@ export const streamAgentTurnRequest = z.strictObject({
   message: nonblank(65536),
   threadId: nonblank(128).optional(),
   externalUserId: nonblank(128).optional(),
-  webhookUrl: httpsUrl.optional(),
+  waitSeconds: z.int().min(1).max(300).optional(),
+  outputSchema: z.record(z.string(), z.unknown()).optional(),
   clientMessageId: nonblank(128).optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  webhookUrl: httpsUrl.optional(),
+  webhookSecret: nonblank(512).optional(),
+  kg: nonblank(128).optional(),
 });
 export type StreamAgentTurnInput = z.input<typeof streamAgentTurnRequest>;
 
@@ -99,10 +122,11 @@ export const agentTurnResponseSchema = z.object({
   turn_id: z.string().min(1),
   agent_id: z.string().min(1),
   thread_id: z.string().min(1),
-  status: z.enum(["queued", "running", "completed", "failed"]),
-  output: z.string().optional(),
-  error: z.string().optional(),
-  usage: agentTurnUsageSchema.optional(),
+  status: agentTurnStatusSchema,
+  answer: z.string().optional(),
+  structured: z.unknown().optional(),
+  usage: agentTurnUsageSchema.nullish(),
+  error: agentTurnErrorSchema.nullish(),
   created_at: z.string().optional(),
   completed_at: z.string().nullish(),
 });
@@ -112,29 +136,18 @@ const turnStartedDataSchema = z.object({
   turn_id: z.string().min(1),
   agent_id: z.string().min(1),
   thread_id: z.string().min(1),
+  status: agentTurnStatusSchema.optional(),
 });
 const turnDeltaDataSchema = z.object({
   turn_id: z.string().min(1),
   delta: z.string(),
 });
-const turnCompletedDataSchema = z.object({
-  turn_id: z.string().min(1),
-  agent_id: z.string().min(1),
-  thread_id: z.string().min(1),
-  output: z.string(),
-  usage: agentTurnUsageSchema.optional(),
-});
-const turnFailedDataSchema = z.object({
-  turn_id: z.string().min(1),
-  code: z.string().min(1),
-  message: z.string(),
-});
 
 export type AgentStreamEvent =
   | { event: "turn.started"; data: z.output<typeof turnStartedDataSchema> }
   | { event: "turn.delta"; data: z.output<typeof turnDeltaDataSchema> }
-  | { event: "turn.completed"; data: z.output<typeof turnCompletedDataSchema> }
-  | { event: "turn.failed"; data: z.output<typeof turnFailedDataSchema> };
+  | { event: "turn.completed"; data: AgentTurnResponse }
+  | { event: "turn.failed"; data: AgentTurnResponse };
 
 function parseAgentStreamEvent(
   eventName: string,
@@ -169,12 +182,12 @@ function parseAgentStreamEvent(
       return { event: "turn.delta", data: parsed.data };
     }
     case "turn.completed": {
-      const parsed = turnCompletedDataSchema.safeParse(decoded);
+      const parsed = agentTurnResponseSchema.safeParse(decoded);
       if (!parsed.success) throw new DittoApiError(status, "invalid_stream_event", requestId);
       return { event: "turn.completed", data: parsed.data };
     }
     case "turn.failed": {
-      const parsed = turnFailedDataSchema.safeParse(decoded);
+      const parsed = agentTurnResponseSchema.safeParse(decoded);
       if (!parsed.success) throw new DittoApiError(status, "invalid_stream_event", requestId);
       return { event: "turn.failed", data: parsed.data };
     }
@@ -184,10 +197,10 @@ function parseAgentStreamEvent(
 export const createAgentWebhookRequest = z.strictObject({
   agentId: nonblank(128),
   url: httpsUrl,
-  events: z.array(agentWebhookEventSchema).min(1).max(16),
+  events: z.array(agentWebhookEventSchema).min(1).max(16).optional(),
   name: nonblank(128).optional(),
   label: nonblank(128).optional(),
-  enabled: z.boolean().optional(),
+  kg: nonblank(128).optional(),
 });
 export type CreateAgentWebhookInput = z.input<typeof createAgentWebhookRequest>;
 
@@ -208,6 +221,8 @@ export type UpdateAgentWebhookInput = z.input<typeof updateAgentWebhookRequest>;
 export const agentWebhookSchema = z.object({
   id: z.string().min(1),
   agent_id: z.string().min(1),
+  kg_id: z.string().optional(),
+  company_id: z.string().optional(),
   url: z.string().min(1),
   label: z.string().optional(),
   events: z.array(z.string()).nullish().transform(v => v ?? []),
@@ -239,75 +254,151 @@ export const deleteAgentWebhookResponse = z.object({
 export type DeleteAgentWebhookResponse = z.output<typeof deleteAgentWebhookResponse>;
 
 export const testAgentWebhookResponse = z.object({
-  event_id: z.string().min(1),
-  webhook_id: z.string().min(1),
-  ok: z.boolean(),
+  delivered: z.boolean(),
   http_status: z.number().int().nonnegative().optional(),
   duration_ms: z.number().int().nonnegative().optional(),
+  event_id: z.string().min(1),
   error: z.string().optional(),
 });
 export type TestAgentWebhookResponse = z.output<typeof testAgentWebhookResponse>;
 
-export const configureAgentEmbedRequest = z.strictObject({
-  enabled: z.boolean(),
-  headlessEnabled: z.boolean().optional(),
-  allowedOrigins: z.array(originSchema).max(50).optional(),
-  dailySpendCapCredits: z.int().nonnegative().optional(),
-  rateLimitPerMinute: z.int().positive().max(10_000).optional(),
-  scope: nonblank(64).optional(),
-});
+export const configureAgentEmbedRequest = z
+  .strictObject({
+    embedEnabled: z.boolean().optional(),
+    /** @deprecated Alias for `embedEnabled`. */
+    enabled: z.boolean().optional(),
+    headlessEnabled: z.boolean().optional(),
+    allowedOrigins: z.array(originSchema).max(50).optional(),
+    dailySpendCapCredits: z.int().nonnegative().optional(),
+    rateLimitPerMinute: z.int().positive().max(10_000).optional(),
+    scope: agentScopeSchema.optional(),
+    metadata: z.record(z.string(), z.unknown()).optional(),
+    rotateEmbedId: z.boolean().optional(),
+    kg: nonblank(128).optional(),
+  })
+  .refine(
+    r =>
+      r.embedEnabled !== undefined ||
+      r.enabled !== undefined ||
+      r.headlessEnabled !== undefined ||
+      r.allowedOrigins !== undefined ||
+      r.dailySpendCapCredits !== undefined ||
+      r.rateLimitPerMinute !== undefined ||
+      r.scope !== undefined ||
+      r.metadata !== undefined ||
+      r.rotateEmbedId !== undefined,
+    "Provide at least one embed configuration field to update",
+  )
+  .refine(
+    r => !(r.embedEnabled !== undefined && r.enabled !== undefined && r.embedEnabled !== r.enabled),
+    "embedEnabled and enabled must match when both are provided",
+  );
 export type ConfigureAgentEmbedInput = z.input<typeof configureAgentEmbedRequest>;
 
 export const agentEmbedConfigSchema = z.object({
-  embed_id: z.string().min(1),
   agent_id: z.string().min(1),
-  enabled: z.boolean(),
-  headless_enabled: z.boolean().optional(),
+  kg_id: z.string().optional(),
+  company_id: z.string().optional(),
+  embed_id: z.string().optional(),
+  headless_enabled: z.boolean(),
+  embed_enabled: z.boolean(),
   allowed_origins: z.array(z.string()).nullish().transform(v => v ?? []),
   rate_limit_rpm: z.number().int().nonnegative().optional(),
-  daily_spend_cap_credits: z.number().int().nonnegative().optional(),
+  daily_spend_cap_credits: z.number().nonnegative().optional(),
+  daily_spend_used_credits: z.number().nonnegative().optional(),
   scope: z.string().optional(),
+  metadata: z.record(z.string(), z.unknown()).nullish(),
+  created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
 export type AgentEmbedConfig = z.output<typeof agentEmbedConfigSchema>;
 
 export const embedSessionSchema = z.object({
-  session_token: z.string().regex(/^[!-~]+$/),
+  session_id: z.string().min(1),
   embed_id: z.string().min(1),
   agent_id: z.string().min(1),
+  agent_name: z.string().optional(),
+  session_token: z.string().regex(/^[!-~]+$/),
+  origin: z.string().optional(),
+  external_user_id: z.string().optional(),
   thread_id: z.string().min(1),
   expires_at: z.string().min(1),
-  turns_url: z.string().min(1),
+  created_at: z.string().optional(),
+  turns_url: z.string().min(1).optional(),
 });
 export type EmbedSession = z.output<typeof embedSessionSchema>;
+
+export const embedTurnOptionsSchema = z.strictObject({
+  waitSeconds: z.int().min(1).max(300).optional(),
+  outputSchema: z.record(z.string(), z.unknown()).optional(),
+});
+export type EmbedTurnOptions = z.input<typeof embedTurnOptionsSchema>;
+
+export const agentCallOptionsSchema = z.strictObject({
+  kg: nonblank(128).optional(),
+});
+export type AgentCallOptions = z.input<typeof agentCallOptionsSchema>;
+
+export interface CreateAgentsOptions extends ClientOptions {
+  /** Optional Company Space slug or KG ID (`?kg=<slug|kg_id>`) applied to agent requests. */
+  kg?: string | undefined;
+}
 
 /**
  * Creates a typed client for Headless Ditto Agents, Agent Outbound Webhooks,
  * and Public Embed configuration (`router.heyditto.ai/v1/agents/*`).
  */
-export function createAgents(routerKey: string, opts?: ClientOptions) {
+export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
   const http = createHttpClient(routerKey, opts, undefined, DEFAULT_TURN_TIMEOUT_MS);
+  const defaultKg = opts?.kg !== undefined ? nonblank(128).parse(opts.kg) : undefined;
+
+  function kgQuery(override?: string): URLSearchParams | undefined {
+    const value = override ?? defaultKg;
+    if (!value) return undefined;
+    const q = new URLSearchParams();
+    q.set("kg", value);
+    return q;
+  }
+
+  function parseCallArgs(
+    optsOrSignal?: AbortSignal | AgentCallOptions | null,
+    maybeSignal?: AbortSignal | null,
+  ): { kg?: string | undefined; signal?: AbortSignal | undefined } {
+    const fallbackSignal = maybeSignal ?? undefined;
+    if (optsOrSignal == null) {
+      return fallbackSignal ? { signal: fallbackSignal } : {};
+    }
+    if (optsOrSignal instanceof AbortSignal) {
+      return { signal: optsOrSignal };
+    }
+    const parsed = agentCallOptionsSchema.parse(optsOrSignal);
+    return { kg: parsed.kg, signal: fallbackSignal };
+  }
 
   function buildTurnBody(
     input: {
       message: string;
       threadId?: string | undefined;
       externalUserId?: string | undefined;
-      mode?: "sync" | "async" | "stream" | undefined;
+      mode?: "sync" | "async" | undefined;
       stream?: boolean | undefined;
-      webhookUrl?: string | undefined;
+      waitSeconds?: number | undefined;
+      outputSchema?: Record<string, unknown> | undefined;
       clientMessageId?: string | undefined;
-      metadata?: Record<string, unknown> | undefined;
+      webhookUrl?: string | undefined;
+      webhookSecret?: string | undefined;
     },
   ): Record<string, unknown> {
-    const body: Record<string, unknown> = { input: input.message };
+    const body: Record<string, unknown> = { message: input.message };
     if (input.threadId !== undefined) body.thread_id = input.threadId;
     if (input.externalUserId !== undefined) body.external_user_id = input.externalUserId;
     if (input.mode !== undefined) body.mode = input.mode;
     if (input.stream !== undefined) body.stream = input.stream;
-    if (input.webhookUrl !== undefined) body.webhook_url = input.webhookUrl;
+    if (input.waitSeconds !== undefined) body.wait_seconds = input.waitSeconds;
+    if (input.outputSchema !== undefined) body.output_schema = input.outputSchema;
     if (input.clientMessageId !== undefined) body.client_message_id = input.clientMessageId;
-    if (input.metadata !== undefined) body.metadata = input.metadata;
+    if (input.webhookUrl !== undefined) body.webhook_url = input.webhookUrl;
+    if (input.webhookSecret !== undefined) body.webhook_secret = input.webhookSecret;
     return body;
   }
 
@@ -320,12 +411,14 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
         threadId: parsed.threadId,
         externalUserId: parsed.externalUserId,
         mode: parsed.mode ?? "sync",
-        webhookUrl: parsed.webhookUrl,
+        waitSeconds: parsed.waitSeconds,
+        outputSchema: parsed.outputSchema,
         clientMessageId: parsed.clientMessageId,
-        metadata: parsed.metadata,
+        webhookUrl: parsed.webhookUrl,
+        webhookSecret: parsed.webhookSecret,
       });
       return http.json(
-        { method: "POST", path: `/agents/${seg}/turns`, body, signal },
+        { method: "POST", path: `/agents/${seg}/turns`, query: kgQuery(parsed.kg), body, signal },
         agentTurnResponseSchema,
       );
     },
@@ -333,12 +426,14 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
     async getTurn(
       agentId: string,
       turnId: string,
-      signal?: AbortSignal,
+      optsOrSignal?: AbortSignal | AgentCallOptions,
+      maybeSignal?: AbortSignal,
     ): Promise<AgentTurnResponse> {
       const agentSeg = encodePathSegment(agentId, "agentId");
       const turnSeg = encodePathSegment(turnId, "turnId");
+      const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
       return http.json(
-        { method: "GET", path: `/agents/${agentSeg}/turns/${turnSeg}`, signal },
+        { method: "GET", path: `/agents/${agentSeg}/turns/${turnSeg}`, query: kgQuery(kg), signal },
         agentTurnResponseSchema,
       );
     },
@@ -353,15 +448,17 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
         message: parsed.message,
         threadId: parsed.threadId,
         externalUserId: parsed.externalUserId,
-        mode: "stream",
         stream: true,
-        webhookUrl: parsed.webhookUrl,
+        waitSeconds: parsed.waitSeconds,
+        outputSchema: parsed.outputSchema,
         clientMessageId: parsed.clientMessageId,
-        metadata: parsed.metadata,
+        webhookUrl: parsed.webhookUrl,
+        webhookSecret: parsed.webhookSecret,
       });
       const response = await http.request({
         method: "POST",
         path: `/agents/${seg}/turns`,
+        query: kgQuery(parsed.kg),
         body,
         accept: "text/event-stream",
         signal,
@@ -387,29 +484,39 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
         const label = parsed.label ?? parsed.name;
         const body: Record<string, unknown> = {
           url: parsed.url,
-          events: parsed.events,
         };
         if (label !== undefined) body.label = label;
-        if (parsed.enabled !== undefined) body.enabled = parsed.enabled;
+        if (parsed.events !== undefined) body.events = parsed.events;
         return http.json(
-          { method: "POST", path: `/agents/${seg}/webhooks`, body, signal },
+          { method: "POST", path: `/agents/${seg}/webhooks`, query: kgQuery(parsed.kg), body, signal },
           agentWebhookCreatedSchema,
         );
       },
 
-      async list(agentId: string, signal?: AbortSignal): Promise<ListAgentWebhooksResponse> {
+      async list(
+        agentId: string,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
+      ): Promise<ListAgentWebhooksResponse> {
         const seg = encodePathSegment(agentId, "agentId");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "GET", path: `/agents/${seg}/webhooks`, signal },
+          { method: "GET", path: `/agents/${seg}/webhooks`, query: kgQuery(kg), signal },
           listAgentWebhooksResponse,
         );
       },
 
-      async get(agentId: string, id: string, signal?: AbortSignal): Promise<AgentWebhook> {
+      async get(
+        agentId: string,
+        id: string,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
+      ): Promise<AgentWebhook> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "GET", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, signal },
+          { method: "GET", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(kg), signal },
           agentWebhookSchema,
         );
       },
@@ -418,11 +525,13 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
         agentId: string,
         id: string,
         patch: UpdateAgentWebhookInput,
-        signal?: AbortSignal,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
       ): Promise<AgentWebhook> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
         const parsed = updateAgentWebhookRequest.parse(patch);
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         const label = parsed.label ?? parsed.name;
         const body: Record<string, unknown> = {};
         if (parsed.url !== undefined) body.url = parsed.url;
@@ -430,7 +539,7 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
         if (label !== undefined) body.label = label;
         if (parsed.enabled !== undefined) body.enabled = parsed.enabled;
         return http.json(
-          { method: "PATCH", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, body, signal },
+          { method: "PATCH", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(kg), body, signal },
           agentWebhookSchema,
         );
       },
@@ -438,12 +547,14 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
       async delete(
         agentId: string,
         id: string,
-        signal?: AbortSignal,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
       ): Promise<DeleteAgentWebhookResponse> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "DELETE", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, signal },
+          { method: "DELETE", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(kg), signal },
           deleteAgentWebhookResponse,
         );
       },
@@ -451,22 +562,29 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
       async test(
         agentId: string,
         id: string,
-        signal?: AbortSignal,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
       ): Promise<TestAgentWebhookResponse> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "POST", path: `/agents/${agentSeg}/webhooks/${hookSeg}/test`, signal },
+          { method: "POST", path: `/agents/${agentSeg}/webhooks/${hookSeg}/test`, query: kgQuery(kg), signal },
           testAgentWebhookResponse,
         );
       },
     },
 
     embed: {
-      async getConfig(agentId: string, signal?: AbortSignal): Promise<AgentEmbedConfig> {
+      async getConfig(
+        agentId: string,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
+      ): Promise<AgentEmbedConfig> {
         const seg = encodePathSegment(agentId, "agentId");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "GET", path: `/agents/${seg}/embed-config`, signal },
+          { method: "GET", path: `/agents/${seg}/embed-config`, query: kgQuery(kg), signal },
           agentEmbedConfigSchema,
         );
       },
@@ -478,18 +596,20 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
       ): Promise<AgentEmbedConfig> {
         const seg = encodePathSegment(agentId, "agentId");
         const parsed = configureAgentEmbedRequest.parse(input);
-        const body: Record<string, unknown> = {
-          enabled: parsed.enabled,
-        };
-        if (parsed.allowedOrigins !== undefined) body.allowed_origins = parsed.allowedOrigins;
+        const embedEnabled = parsed.embedEnabled ?? parsed.enabled;
+        const body: Record<string, unknown> = {};
+        if (embedEnabled !== undefined) body.embed_enabled = embedEnabled;
         if (parsed.headlessEnabled !== undefined) body.headless_enabled = parsed.headlessEnabled;
+        if (parsed.allowedOrigins !== undefined) body.allowed_origins = parsed.allowedOrigins;
         if (parsed.dailySpendCapCredits !== undefined) {
           body.daily_spend_cap_credits = parsed.dailySpendCapCredits;
         }
         if (parsed.rateLimitPerMinute !== undefined) body.rate_limit_rpm = parsed.rateLimitPerMinute;
         if (parsed.scope !== undefined) body.scope = parsed.scope;
+        if (parsed.metadata !== undefined) body.metadata = parsed.metadata;
+        if (parsed.rotateEmbedId !== undefined) body.rotate_embed_id = parsed.rotateEmbedId;
         return http.json(
-          { method: "POST", path: `/agents/${seg}/embed-config`, body, signal },
+          { method: "PUT", path: `/agents/${seg}/embed-config`, query: kgQuery(parsed.kg), body, signal },
           agentEmbedConfigSchema,
         );
       },
@@ -619,7 +739,11 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
     if (!Number.isFinite(expiresAtMs)) {
       throw new DittoApiError(response.status, "invalid_response", requestId);
     }
-    const turnsUrl = resolveSameOriginTurnsUrl(apiBase, parsed.data.turns_url);
+    const defaultTurnsUrl = `${apiBase}/api/v5/embed/agents/${embedIdSeg}/turns`;
+    const turnsUrl =
+      parsed.data.turns_url !== undefined
+        ? resolveSameOriginTurnsUrl(apiBase, parsed.data.turns_url)
+        : defaultTurnsUrl;
     const entry = { session: parsed.data, expiresAtMs, turnsUrl };
     if (myGen === generation) {
       cachedSession = entry;
@@ -674,12 +798,44 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
     return entry.session;
   }
 
-  async function send(message: string, signal?: AbortSignal): Promise<AgentTurnResponse> {
+  function parseEmbedTurnArgs(
+    optsOrSignal?: AbortSignal | EmbedTurnOptions | null,
+    maybeSignal?: AbortSignal | null,
+  ): { turnOpts?: z.output<typeof embedTurnOptionsSchema>; signal?: AbortSignal } {
+    const fallbackSignal = maybeSignal ?? undefined;
+    if (optsOrSignal == null) {
+      return fallbackSignal ? { signal: fallbackSignal } : {};
+    }
+    if (optsOrSignal instanceof AbortSignal) {
+      return { signal: optsOrSignal };
+    }
+    const turnOpts = embedTurnOptionsSchema.parse(optsOrSignal);
+    return fallbackSignal ? { turnOpts, signal: fallbackSignal } : { turnOpts };
+  }
+
+  function buildEmbedTurnBody(
+    message: string,
+    streamFlag: boolean,
+    turnOpts?: z.output<typeof embedTurnOptionsSchema>,
+  ): Record<string, unknown> {
+    const body: Record<string, unknown> = { message };
+    if (streamFlag) body.stream = true;
+    if (turnOpts?.waitSeconds !== undefined) body.wait_seconds = turnOpts.waitSeconds;
+    if (turnOpts?.outputSchema !== undefined) body.output_schema = turnOpts.outputSchema;
+    return body;
+  }
+
+  async function send(
+    message: string,
+    optsOrSignal?: AbortSignal | EmbedTurnOptions,
+    maybeSignal?: AbortSignal,
+  ): Promise<AgentTurnResponse> {
     const text = nonblank(65536).parse(message);
+    const { turnOpts, signal } = parseEmbedTurnArgs(optsOrSignal, maybeSignal);
     const active = await ensureSession(signal);
     const response = await rawFetch(
       active.turnsUrl,
-      { input: text, mode: "sync" },
+      buildEmbedTurnBody(text, false, turnOpts),
       "application/json",
       active.session.session_token,
       signal,
@@ -699,13 +855,15 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
 
   async function* stream(
     message: string,
-    signal?: AbortSignal,
+    optsOrSignal?: AbortSignal | EmbedTurnOptions,
+    maybeSignal?: AbortSignal,
   ): AsyncGenerator<AgentStreamEvent, void, void> {
     const text = nonblank(65536).parse(message);
+    const { turnOpts, signal } = parseEmbedTurnArgs(optsOrSignal, maybeSignal);
     const active = await ensureSession(signal);
     const response = await rawFetch(
       active.turnsUrl,
-      { input: text, mode: "stream", stream: true },
+      buildEmbedTurnBody(text, true, turnOpts),
       "text/event-stream",
       active.session.session_token,
       signal,
@@ -818,13 +976,13 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
             log.scrollTop = log.scrollHeight;
           } else if (evt.event === "turn.completed") {
             terminal = true;
-            replyEl.textContent = evt.data.output || acc;
+            replyEl.textContent = evt.data.answer || acc;
             log.scrollTop = log.scrollHeight;
             break;
           } else if (evt.event === "turn.failed") {
             terminal = true;
             replyEl.className = "msg err";
-            replyEl.textContent = evt.data.message || "Agent request failed.";
+            replyEl.textContent = evt.data.error?.message || "Agent request failed.";
             break;
           }
         }

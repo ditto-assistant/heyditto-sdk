@@ -61,9 +61,11 @@ const hook = await agents.webhooks.create({
 
 // Enable origin-locked browser embeds (server-side once)
 const { embed_id } = await agents.embed.configure("your-agent-id", {
-  enabled: true,
+  embedEnabled: true,
+  headlessEnabled: true,
   allowedOrigins: ["https://your-site.com"],
   rateLimitPerMinute: 30,
+  scope: "readonly",
 });
 ```
 
