@@ -26,7 +26,6 @@ test("createAgents handles sync send, async send + getTurn, ?kg= scoping, and ty
       calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
       const parsedUrl = new URL(url);
       if (init.method === "GET" && parsedUrl.pathname.endsWith("/turns/turn_async")) {
-        assert.equal(parsedUrl.searchParams.get("kg"), "bittensor");
         return Response.json({
           turn_id: "turn_async",
           agent_id: "agent_118",
@@ -99,9 +98,13 @@ test("createAgents handles sync send, async send + getTurn, ?kg= scoping, and ty
   const queued = await agents.send({ agentId: "agent_118", message: "Deep audit", mode: "async", kg: "custom-space" });
   assert.equal(queued.status, "queued");
   assert.equal(new URL(calls[1].url).searchParams.get("kg"), "custom-space");
-  const polled = await agents.getTurn("agent_118", queued.turn_id);
+  const polled = await agents.getTurn("agent_118", queued.turn_id, { kg: "custom-space" });
   assert.equal(polled.answer, "Async result ready.");
   assert.deepEqual(polled.structured, { ok: true });
+  assert.equal(new URL(calls[2].url).searchParams.get("kg"), "custom-space");
+  // Without override, getTurn falls back to client default kg
+  await agents.getTurn("agent_118", queued.turn_id, new AbortController().signal);
+  assert.equal(new URL(calls[3].url).searchParams.get("kg"), "bittensor");
 
   const events = [];
   for await (const evt of agents.stream({ agentId: "agent_118", message: "Stream it", threadId: "thr_1" })) {
@@ -152,22 +155,26 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
   const agents = createAgents("ditto_inf_agent", {
     transport: async (url, init) => {
       calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
-      if (url.endsWith("/webhooks") && init.method === "POST") {
+      const pathname = new URL(url).pathname;
+      if (pathname.endsWith("/webhooks") && init.method === "POST") {
         return Response.json({ ...hook, secret: "whsec_agent_secret" }, { status: 201 });
       }
-      if (url.endsWith("/webhooks") && init.method === "GET") {
+      if (pathname.endsWith("/webhooks") && init.method === "GET") {
         return Response.json({ webhooks: [hook] });
       }
-      if (url.endsWith("/webhooks/awh_1") && init.method === "PATCH") {
+      if (pathname.endsWith("/webhooks/awh_1") && init.method === "GET") {
+        return Response.json(hook);
+      }
+      if (pathname.endsWith("/webhooks/awh_1") && init.method === "PATCH") {
         return Response.json({ ...hook, enabled: false });
       }
-      if (url.endsWith("/webhooks/awh_1/test") && init.method === "POST") {
+      if (pathname.endsWith("/webhooks/awh_1/test") && init.method === "POST") {
         return Response.json({ delivered: true, http_status: 200, duration_ms: 42, event_id: "evt_t" });
       }
-      if (url.endsWith("/webhooks/awh_1") && init.method === "DELETE") {
+      if (pathname.endsWith("/webhooks/awh_1") && init.method === "DELETE") {
         return Response.json({ id: "awh_1", deleted: true });
       }
-      if (url.endsWith("/embed-config")) {
+      if (pathname.endsWith("/embed-config")) {
         return Response.json(embedCfg);
       }
       return Response.json({}, { status: 404 });
@@ -179,15 +186,28 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
     url: "https://site.example/agent-hook",
     name: "Alerts",
     events: ["turn.completed", "watch.alert"],
+    kg: "override-kg",
   });
   assert.equal(created.secret, "whsec_agent_secret");
   assert.equal(created.kg_id, "kg_bt");
-  assert.equal((await agents.webhooks.list("agent_118")).webhooks.length, 1);
-  assert.equal((await agents.webhooks.update("agent_118", "awh_1", { enabled: false })).enabled, false);
-  const tested = await agents.webhooks.test("agent_118", "awh_1");
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
+
+  assert.equal((await agents.webhooks.list("agent_118", { kg: "override-kg" })).webhooks.length, 1);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
+
+  assert.equal((await agents.webhooks.get("agent_118", "awh_1", { kg: "override-kg" })).id, "awh_1");
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
+
+  assert.equal((await agents.webhooks.update("agent_118", "awh_1", { enabled: false }, { kg: "override-kg" })).enabled, false);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
+
+  const tested = await agents.webhooks.test("agent_118", "awh_1", { kg: "override-kg" });
   assert.equal(tested.delivered, true);
   assert.equal(tested.event_id, "evt_t");
-  assert.equal((await agents.webhooks.delete("agent_118", "awh_1")).deleted, true);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
+
+  assert.equal((await agents.webhooks.delete("agent_118", "awh_1", { kg: "override-kg" })).deleted, true);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
 
   const configured = await agents.embed.configure("agent_118", {
     embedEnabled: true,
@@ -198,12 +218,14 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
     scope: "readonly",
     metadata: { theme: "dark" },
     rotateEmbedId: true,
+    kg: "override-kg",
   });
   assert.equal(configured.embed_id, "emb_118");
   assert.equal(configured.embed_enabled, true);
   assert.equal(configured.daily_spend_used_credits, 1200);
   const putCall = calls.at(-1);
   assert.equal(putCall.method, "PUT");
+  assert.equal(new URL(putCall.url).searchParams.get("kg"), "override-kg");
   assert.deepEqual(putCall.body, {
     embed_enabled: true,
     headless_enabled: true,
@@ -215,8 +237,9 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
     rotate_embed_id: true,
   });
 
-  const fetched = await agents.embed.getConfig("agent_118");
+  const fetched = await agents.embed.getConfig("agent_118", { kg: "override-kg" });
   assert.equal(fetched.rate_limit_rpm, 30);
+  assert.equal(new URL(calls.at(-1).url).searchParams.get("kg"), "override-kg");
 
   // Reject bad origins, invalid scope, and conflicting enabled/embedEnabled aliases
   await assert.rejects(

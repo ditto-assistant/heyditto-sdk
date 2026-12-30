@@ -334,6 +334,11 @@ export const embedTurnOptionsSchema = z.strictObject({
 });
 export type EmbedTurnOptions = z.input<typeof embedTurnOptionsSchema>;
 
+export const agentCallOptionsSchema = z.strictObject({
+  kg: nonblank(128).optional(),
+});
+export type AgentCallOptions = z.input<typeof agentCallOptionsSchema>;
+
 export interface CreateAgentsOptions extends ClientOptions {
   /** Optional Company Space slug or KG ID (`?kg=<slug|kg_id>`) applied to agent requests. */
   kg?: string | undefined;
@@ -353,6 +358,20 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
     const q = new URLSearchParams();
     q.set("kg", value);
     return q;
+  }
+
+  function parseCallArgs(
+    optsOrSignal?: AbortSignal | AgentCallOptions,
+    maybeSignal?: AbortSignal,
+  ): { kg?: string | undefined; signal?: AbortSignal | undefined } {
+    if (optsOrSignal === undefined) {
+      return maybeSignal ? { signal: maybeSignal } : {};
+    }
+    if (optsOrSignal instanceof AbortSignal) {
+      return { signal: optsOrSignal };
+    }
+    const parsed = agentCallOptionsSchema.parse(optsOrSignal);
+    return { kg: parsed.kg, signal: maybeSignal };
   }
 
   function buildTurnBody(
@@ -406,12 +425,14 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
     async getTurn(
       agentId: string,
       turnId: string,
-      signal?: AbortSignal,
+      optsOrSignal?: AbortSignal | AgentCallOptions,
+      maybeSignal?: AbortSignal,
     ): Promise<AgentTurnResponse> {
       const agentSeg = encodePathSegment(agentId, "agentId");
       const turnSeg = encodePathSegment(turnId, "turnId");
+      const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
       return http.json(
-        { method: "GET", path: `/agents/${agentSeg}/turns/${turnSeg}`, query: kgQuery(), signal },
+        { method: "GET", path: `/agents/${agentSeg}/turns/${turnSeg}`, query: kgQuery(kg), signal },
         agentTurnResponseSchema,
       );
     },
@@ -471,19 +492,30 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
         );
       },
 
-      async list(agentId: string, signal?: AbortSignal): Promise<ListAgentWebhooksResponse> {
+      async list(
+        agentId: string,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
+      ): Promise<ListAgentWebhooksResponse> {
         const seg = encodePathSegment(agentId, "agentId");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "GET", path: `/agents/${seg}/webhooks`, query: kgQuery(), signal },
+          { method: "GET", path: `/agents/${seg}/webhooks`, query: kgQuery(kg), signal },
           listAgentWebhooksResponse,
         );
       },
 
-      async get(agentId: string, id: string, signal?: AbortSignal): Promise<AgentWebhook> {
+      async get(
+        agentId: string,
+        id: string,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
+      ): Promise<AgentWebhook> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "GET", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(), signal },
+          { method: "GET", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(kg), signal },
           agentWebhookSchema,
         );
       },
@@ -492,11 +524,13 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
         agentId: string,
         id: string,
         patch: UpdateAgentWebhookInput,
-        signal?: AbortSignal,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
       ): Promise<AgentWebhook> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
         const parsed = updateAgentWebhookRequest.parse(patch);
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         const label = parsed.label ?? parsed.name;
         const body: Record<string, unknown> = {};
         if (parsed.url !== undefined) body.url = parsed.url;
@@ -504,7 +538,7 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
         if (label !== undefined) body.label = label;
         if (parsed.enabled !== undefined) body.enabled = parsed.enabled;
         return http.json(
-          { method: "PATCH", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(), body, signal },
+          { method: "PATCH", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(kg), body, signal },
           agentWebhookSchema,
         );
       },
@@ -512,12 +546,14 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
       async delete(
         agentId: string,
         id: string,
-        signal?: AbortSignal,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
       ): Promise<DeleteAgentWebhookResponse> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "DELETE", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(), signal },
+          { method: "DELETE", path: `/agents/${agentSeg}/webhooks/${hookSeg}`, query: kgQuery(kg), signal },
           deleteAgentWebhookResponse,
         );
       },
@@ -525,22 +561,29 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
       async test(
         agentId: string,
         id: string,
-        signal?: AbortSignal,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
       ): Promise<TestAgentWebhookResponse> {
         const agentSeg = encodePathSegment(agentId, "agentId");
         const hookSeg = encodePathSegment(id, "webhook id");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "POST", path: `/agents/${agentSeg}/webhooks/${hookSeg}/test`, query: kgQuery(), signal },
+          { method: "POST", path: `/agents/${agentSeg}/webhooks/${hookSeg}/test`, query: kgQuery(kg), signal },
           testAgentWebhookResponse,
         );
       },
     },
 
     embed: {
-      async getConfig(agentId: string, signal?: AbortSignal): Promise<AgentEmbedConfig> {
+      async getConfig(
+        agentId: string,
+        optsOrSignal?: AbortSignal | AgentCallOptions,
+        maybeSignal?: AbortSignal,
+      ): Promise<AgentEmbedConfig> {
         const seg = encodePathSegment(agentId, "agentId");
+        const { kg, signal } = parseCallArgs(optsOrSignal, maybeSignal);
         return http.json(
-          { method: "GET", path: `/agents/${seg}/embed-config`, query: kgQuery(), signal },
+          { method: "GET", path: `/agents/${seg}/embed-config`, query: kgQuery(kg), signal },
           agentEmbedConfigSchema,
         );
       },
