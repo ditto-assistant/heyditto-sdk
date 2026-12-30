@@ -361,17 +361,18 @@ export function createAgents(routerKey: string, opts?: CreateAgentsOptions) {
   }
 
   function parseCallArgs(
-    optsOrSignal?: AbortSignal | AgentCallOptions,
-    maybeSignal?: AbortSignal,
+    optsOrSignal?: AbortSignal | AgentCallOptions | null,
+    maybeSignal?: AbortSignal | null,
   ): { kg?: string | undefined; signal?: AbortSignal | undefined } {
-    if (optsOrSignal === undefined) {
-      return maybeSignal ? { signal: maybeSignal } : {};
+    const fallbackSignal = maybeSignal ?? undefined;
+    if (optsOrSignal == null) {
+      return fallbackSignal ? { signal: fallbackSignal } : {};
     }
     if (optsOrSignal instanceof AbortSignal) {
       return { signal: optsOrSignal };
     }
     const parsed = agentCallOptionsSchema.parse(optsOrSignal);
-    return { kg: parsed.kg, signal: maybeSignal };
+    return { kg: parsed.kg, signal: fallbackSignal };
   }
 
   function buildTurnBody(
@@ -798,17 +799,18 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
   }
 
   function parseEmbedTurnArgs(
-    optsOrSignal?: AbortSignal | EmbedTurnOptions,
-    maybeSignal?: AbortSignal,
+    optsOrSignal?: AbortSignal | EmbedTurnOptions | null,
+    maybeSignal?: AbortSignal | null,
   ): { turnOpts?: z.output<typeof embedTurnOptionsSchema>; signal?: AbortSignal } {
-    if (optsOrSignal === undefined) {
-      return maybeSignal ? { signal: maybeSignal } : {};
+    const fallbackSignal = maybeSignal ?? undefined;
+    if (optsOrSignal == null) {
+      return fallbackSignal ? { signal: fallbackSignal } : {};
     }
     if (optsOrSignal instanceof AbortSignal) {
       return { signal: optsOrSignal };
     }
     const turnOpts = embedTurnOptionsSchema.parse(optsOrSignal);
-    return maybeSignal ? { turnOpts, signal: maybeSignal } : { turnOpts };
+    return fallbackSignal ? { turnOpts, signal: fallbackSignal } : { turnOpts };
   }
 
   function buildEmbedTurnBody(

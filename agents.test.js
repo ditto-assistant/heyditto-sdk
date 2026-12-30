@@ -102,9 +102,11 @@ test("createAgents handles sync send, async send + getTurn, ?kg= scoping, and ty
   assert.equal(polled.answer, "Async result ready.");
   assert.deepEqual(polled.structured, { ok: true });
   assert.equal(new URL(calls[2].url).searchParams.get("kg"), "custom-space");
-  // Without override, getTurn falls back to client default kg
+  // Without override (or when JS callers pass null for signal), getTurn falls back to client default kg
   await agents.getTurn("agent_118", queued.turn_id, new AbortController().signal);
   assert.equal(new URL(calls[3].url).searchParams.get("kg"), "bittensor");
+  await agents.getTurn("agent_118", queued.turn_id, null);
+  assert.equal(new URL(calls[4].url).searchParams.get("kg"), "bittensor");
 
   const events = [];
   for await (const evt of agents.stream({ agentId: "agent_118", message: "Stream it", threadId: "thr_1" })) {
@@ -315,10 +317,10 @@ test("createAgentEmbed mints origin-locked sessions (without turns_url) and bloc
     },
   });
 
-  // Concurrent sends share a single session mint and send { message, ... }
+  // Concurrent sends share a single session mint and send { message, ... } (null signal also works)
   const [r1, r2] = await Promise.all([
     embed.send("Hi", { waitSeconds: 45 }),
-    embed.send("Again"),
+    embed.send("Again", null),
   ]);
   assert.equal(r1.answer, "Welcome!");
   assert.equal(r2.answer, "Welcome!");
