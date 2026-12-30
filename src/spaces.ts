@@ -30,12 +30,20 @@ const httpsWebhookUrl = z
 
 const stringList = z.array(z.string()).nullish().transform(v => v ?? []);
 
-export const publicSpaceStatsSchema = z.object({
-  memory_count: z.number().int().nonnegative(),
-  subject_count: z.number().int().nonnegative(),
-  agent_count: z.number().int().nonnegative().optional(),
-});
-export type PublicSpaceStats = z.output<typeof publicSpaceStatsSchema>;
+/**
+ * Validates and encodes a public space slug (`bittensor`, `omniaura/bittensor`, or `kg_id`).
+ * Rejects path traversal, empty segments, and more than one slash.
+ */
+function encodeSpaceSlug(slug: string): string {
+  if (typeof slug !== "string" || !slug.length) {
+    throw new Error("Invalid space slug");
+  }
+  const parts = slug.split("/");
+  if (parts.length > 2) {
+    throw new Error("Invalid space slug");
+  }
+  return parts.map(part => encodePathSegment(part, "space slug")).join("%2F");
+}
 
 export const publicSpaceAgentSchema = z.object({
   id: z.string().min(1),
@@ -47,13 +55,10 @@ export type PublicSpaceAgent = z.output<typeof publicSpaceAgentSchema>;
 
 export const publicSpaceSummarySchema = z.object({
   slug: z.string().min(1),
-  handle: z.string().optional(),
   kg_id: z.string().optional(),
   name: z.string(),
   description: z.string().optional(),
   owner_handle: z.string().optional(),
-  is_public: z.boolean().optional(),
-  stats: publicSpaceStatsSchema.optional(),
   memory_count: z.number().int().nonnegative().optional(),
   subject_count: z.number().int().nonnegative().optional(),
   agent_count: z.number().int().nonnegative().optional(),
@@ -62,43 +67,36 @@ export const publicSpaceSummarySchema = z.object({
 });
 export type PublicSpaceSummary = z.output<typeof publicSpaceSummarySchema>;
 
-export const publicSpaceDetailSchema = z.object({
-  slug: z.string().min(1),
-  handle: z.string().optional(),
-  kg_id: z.string().optional(),
-  name: z.string(),
-  description: z.string().optional(),
-  owner_handle: z.string().optional(),
-  is_public: z.boolean(),
-  stats: publicSpaceStatsSchema,
+export const publicSpaceDetailSchema = publicSpaceSummarySchema.extend({
   agents: z.array(publicSpaceAgentSchema).nullish().transform(v => v ?? []),
-  tags: stringList,
-  updated_at: z.string().optional(),
 });
 export type PublicSpaceDetail = z.output<typeof publicSpaceDetailSchema>;
 
 export const publicSpaceMemorySchema = z.object({
   id: z.string().min(1),
   title: z.string().optional(),
-  summary: z.string().optional(),
-  content: z.string().optional(),
-  snippet: z.string().optional(),
-  source: z.string().optional(),
-  subject_ids: stringList,
+  description: z.string().optional(),
+  prompt: z.string().optional(),
+  response: z.string().optional(),
+  memory_kind: z.string().optional(),
   subjects: stringList,
-  score: z.number().optional(),
   created_at: z.string().optional(),
   updated_at: z.string().optional(),
 });
 export type PublicSpaceMemory = z.output<typeof publicSpaceMemorySchema>;
+
+export const publicSpaceMemoryHitSchema = publicSpaceMemorySchema.extend({
+  score: z.number(),
+});
+export type PublicSpaceMemoryHit = z.output<typeof publicSpaceMemoryHitSchema>;
 
 export const publicSpaceSubjectSchema = z.object({
   id: z.string().min(1),
   name: z.string(),
   description: z.string().optional(),
   type: z.string().optional(),
+  is_key_subject: z.boolean().optional(),
   memory_count: z.number().int().nonnegative().optional(),
-  score: z.number().optional(),
   updated_at: z.string().optional(),
 });
 export type PublicSpaceSubject = z.output<typeof publicSpaceSubjectSchema>;
@@ -106,55 +104,64 @@ export type PublicSpaceSubject = z.output<typeof publicSpaceSubjectSchema>;
 export const listPublicSpacesRequest = z.strictObject({
   query: z.string().trim().max(256).optional(),
   limit: z.int().min(1).max(100).optional(),
-  cursor: nonblank(256).optional(),
+  offset: z.int().min(0).optional(),
 });
 export type ListPublicSpacesInput = z.input<typeof listPublicSpacesRequest>;
 
 export const listPublicSpacesResponse = z.object({
   spaces: z.array(publicSpaceSummarySchema).nullish().transform(v => v ?? []),
-  next_cursor: z.string().nullish(),
+  total: z.number().int().nonnegative().optional(),
+  limit: z.number().int().nonnegative().optional(),
+  offset: z.number().int().nonnegative().optional(),
+  has_more: z.boolean().optional(),
 });
 export type ListPublicSpacesResponse = z.output<typeof listPublicSpacesResponse>;
 
 export const searchPublicSpaceRequest = z.strictObject({
   query: nonblank(1024),
   limit: z.int().min(1).max(100).optional(),
-  subject: nonblank(256).optional(),
   includeSubjects: z.boolean().optional(),
 });
 export type SearchPublicSpaceInput = z.input<typeof searchPublicSpaceRequest>;
 
 export const searchPublicSpaceResponse = z.object({
-  slug: z.string().min(1),
-  memories: z.array(publicSpaceMemorySchema).nullish().transform(v => v ?? []),
+  space: publicSpaceSummarySchema,
+  query: z.string(),
+  mode: z.enum(["hybrid", "lexical"]).optional(),
+  hits: z.array(publicSpaceMemoryHitSchema).nullish().transform(v => v ?? []),
   subjects: z.array(publicSpaceSubjectSchema).nullish().transform(v => v ?? []),
 });
 export type SearchPublicSpaceResponse = z.output<typeof searchPublicSpaceResponse>;
 
 export const listPublicSpaceMemoriesRequest = z.strictObject({
   limit: z.int().min(1).max(100).optional(),
-  cursor: nonblank(256).optional(),
+  before: nonblank(256).optional(),
+  subject: nonblank(256).optional(),
+  query: z.string().trim().max(256).optional(),
 });
 export type ListPublicSpaceMemoriesInput = z.input<typeof listPublicSpaceMemoriesRequest>;
 
 export const listPublicSpaceMemoriesResponse = z.object({
-  slug: z.string().min(1),
+  space: publicSpaceSummarySchema,
   memories: z.array(publicSpaceMemorySchema).nullish().transform(v => v ?? []),
-  next_cursor: z.string().nullish(),
+  next_before: z.string().nullish(),
+  has_more: z.boolean().optional(),
 });
 export type ListPublicSpaceMemoriesResponse = z.output<typeof listPublicSpaceMemoriesResponse>;
 
 export const listPublicSpaceSubjectsRequest = z.strictObject({
   limit: z.int().min(1).max(200).optional(),
+  offset: z.int().min(0).optional(),
+  keyOnly: z.boolean().optional(),
   query: z.string().trim().max(256).optional(),
-  cursor: nonblank(256).optional(),
 });
 export type ListPublicSpaceSubjectsInput = z.input<typeof listPublicSpaceSubjectsRequest>;
 
 export const listPublicSpaceSubjectsResponse = z.object({
-  slug: z.string().min(1),
+  space: publicSpaceSummarySchema,
   subjects: z.array(publicSpaceSubjectSchema).nullish().transform(v => v ?? []),
-  next_cursor: z.string().nullish(),
+  total: z.number().int().nonnegative().optional(),
+  has_more: z.boolean().optional(),
 });
 export type ListPublicSpaceSubjectsResponse = z.output<typeof listPublicSpaceSubjectsResponse>;
 
@@ -164,20 +171,11 @@ export const spaceWebhookEventSchema = z.enum([
 ]);
 export type SpaceWebhookEvent = z.output<typeof spaceWebhookEventSchema>;
 
-export const spaceWebhookFiltersSchema = z.strictObject({
-  subjects: z.array(nonblank(128)).max(50).optional(),
-  keywords: z.array(nonblank(128)).max(50).optional(),
-  events: z.array(spaceWebhookEventSchema).min(1).max(8).optional(),
-});
-export type SpaceWebhookFilters = z.input<typeof spaceWebhookFiltersSchema>;
-
 export const createSpaceWebhookRequest = z.strictObject({
   url: httpsWebhookUrl,
   name: nonblank(128).optional(),
   label: nonblank(128).optional(),
   events: z.array(spaceWebhookEventSchema).min(1).max(8).optional(),
-  filters: spaceWebhookFiltersSchema.optional(),
-  enabled: z.boolean().optional(),
 });
 export type CreateSpaceWebhookInput = z.input<typeof createSpaceWebhookRequest>;
 
@@ -187,7 +185,6 @@ export const updateSpaceWebhookRequest = z
     name: nonblank(128).optional(),
     label: nonblank(128).optional(),
     events: z.array(spaceWebhookEventSchema).min(1).max(8).optional(),
-    filters: spaceWebhookFiltersSchema.optional(),
     enabled: z.boolean().optional(),
   })
   .refine(
@@ -198,11 +195,11 @@ export type UpdateSpaceWebhookInput = z.input<typeof updateSpaceWebhookRequest>;
 
 export const spaceWebhookSchema = z.object({
   id: z.string().min(1),
-  slug: z.string().optional(),
+  space_slug: z.string().optional(),
+  kg_id: z.string().optional(),
   url: z.string().min(1),
   label: z.string().optional(),
   events: stringList,
-  filters: z.record(z.string(), z.unknown()).nullish(),
   enabled: z.boolean(),
   failure_count: z.number().int().nonnegative().optional(),
   last_delivered_at: z.string().nullish(),
@@ -231,11 +228,10 @@ export const deleteSpaceWebhookResponse = z.object({
 export type DeleteSpaceWebhookResponse = z.output<typeof deleteSpaceWebhookResponse>;
 
 export const testSpaceWebhookResponse = z.object({
-  event_id: z.string().min(1),
-  webhook_id: z.string().min(1),
-  ok: z.boolean(),
+  delivered: z.boolean(),
   http_status: z.number().int().nonnegative().optional(),
   duration_ms: z.number().int().nonnegative().optional(),
+  event_id: z.string().min(1),
   error: z.string().optional(),
 });
 export type TestSpaceWebhookResponse = z.output<typeof testSpaceWebhookResponse>;
@@ -273,7 +269,7 @@ export function createPublicSpaces(
       const query = new URLSearchParams();
       if (parsed.query) query.set("query", parsed.query);
       if (parsed.limit !== undefined) query.set("limit", String(parsed.limit));
-      if (parsed.cursor) query.set("cursor", parsed.cursor);
+      if (parsed.offset !== undefined) query.set("offset", String(parsed.offset));
       return http.json(
         { method: "GET", path: "/spaces/public", query, signal },
         listPublicSpacesResponse,
@@ -281,7 +277,7 @@ export function createPublicSpaces(
     },
 
     async get(slug: string, signal?: AbortSignal): Promise<PublicSpaceDetail> {
-      const seg = encodePathSegment(slug, "space slug");
+      const seg = encodeSpaceSlug(slug);
       return http.json(
         { method: "GET", path: `/spaces/public/${seg}`, signal },
         publicSpaceDetailSchema,
@@ -293,11 +289,10 @@ export function createPublicSpaces(
       input: SearchPublicSpaceInput,
       signal?: AbortSignal,
     ): Promise<SearchPublicSpaceResponse> {
-      const seg = encodePathSegment(slug, "space slug");
+      const seg = encodeSpaceSlug(slug);
       const parsed = searchPublicSpaceRequest.parse(input);
       const body: Record<string, unknown> = { query: parsed.query };
       if (parsed.limit !== undefined) body.limit = parsed.limit;
-      if (parsed.subject !== undefined) body.subject = parsed.subject;
       if (parsed.includeSubjects !== undefined) body.include_subjects = parsed.includeSubjects;
       return http.json(
         { method: "POST", path: `/spaces/public/${seg}/search`, body, signal },
@@ -310,11 +305,13 @@ export function createPublicSpaces(
       input: ListPublicSpaceMemoriesInput = {},
       signal?: AbortSignal,
     ): Promise<ListPublicSpaceMemoriesResponse> {
-      const seg = encodePathSegment(slug, "space slug");
+      const seg = encodeSpaceSlug(slug);
       const parsed = listPublicSpaceMemoriesRequest.parse(input);
       const query = new URLSearchParams();
       if (parsed.limit !== undefined) query.set("limit", String(parsed.limit));
-      if (parsed.cursor) query.set("cursor", parsed.cursor);
+      if (parsed.before) query.set("before", parsed.before);
+      if (parsed.subject) query.set("subject", parsed.subject);
+      if (parsed.query) query.set("query", parsed.query);
       return http.json(
         { method: "GET", path: `/spaces/public/${seg}/memories`, query, signal },
         listPublicSpaceMemoriesResponse,
@@ -326,12 +323,13 @@ export function createPublicSpaces(
       input: ListPublicSpaceSubjectsInput = {},
       signal?: AbortSignal,
     ): Promise<ListPublicSpaceSubjectsResponse> {
-      const seg = encodePathSegment(slug, "space slug");
+      const seg = encodeSpaceSlug(slug);
       const parsed = listPublicSpaceSubjectsRequest.parse(input);
       const query = new URLSearchParams();
       if (parsed.limit !== undefined) query.set("limit", String(parsed.limit));
+      if (parsed.offset !== undefined) query.set("offset", String(parsed.offset));
+      if (parsed.keyOnly !== undefined) query.set("key_only", String(parsed.keyOnly));
       if (parsed.query) query.set("query", parsed.query);
-      if (parsed.cursor) query.set("cursor", parsed.cursor);
       return http.json(
         { method: "GET", path: `/spaces/public/${seg}/subjects`, query, signal },
         listPublicSpaceSubjectsResponse,
@@ -345,15 +343,12 @@ export function createPublicSpaces(
         signal?: AbortSignal,
       ): Promise<SpaceWebhookCreated> {
         requireAuth();
-        const seg = encodePathSegment(slug, "space slug");
+        const seg = encodeSpaceSlug(slug);
         const parsed = createSpaceWebhookRequest.parse(input);
         const label = parsed.label ?? parsed.name;
-        const events = parsed.events ?? parsed.filters?.events;
         const body: Record<string, unknown> = { url: parsed.url };
         if (label !== undefined) body.label = label;
-        if (events !== undefined) body.events = events;
-        if (parsed.filters !== undefined) body.filters = parsed.filters;
-        if (parsed.enabled !== undefined) body.enabled = parsed.enabled;
+        if (parsed.events !== undefined) body.events = parsed.events;
         return http.json(
           { method: "POST", path: `/spaces/public/${seg}/webhooks`, body, signal },
           spaceWebhookCreatedSchema,
@@ -362,7 +357,7 @@ export function createPublicSpaces(
 
       async list(slug: string, signal?: AbortSignal): Promise<ListSpaceWebhooksResponse> {
         requireAuth();
-        const seg = encodePathSegment(slug, "space slug");
+        const seg = encodeSpaceSlug(slug);
         return http.json(
           { method: "GET", path: `/spaces/public/${seg}/webhooks`, signal },
           listSpaceWebhooksResponse,
@@ -371,7 +366,7 @@ export function createPublicSpaces(
 
       async get(slug: string, id: string, signal?: AbortSignal): Promise<SpaceWebhook> {
         requireAuth();
-        const slugSeg = encodePathSegment(slug, "space slug");
+        const slugSeg = encodeSpaceSlug(slug);
         const hookSeg = encodePathSegment(id, "webhook id");
         return http.json(
           { method: "GET", path: `/spaces/public/${slugSeg}/webhooks/${hookSeg}`, signal },
@@ -386,16 +381,14 @@ export function createPublicSpaces(
         signal?: AbortSignal,
       ): Promise<SpaceWebhook> {
         requireAuth();
-        const slugSeg = encodePathSegment(slug, "space slug");
+        const slugSeg = encodeSpaceSlug(slug);
         const hookSeg = encodePathSegment(id, "webhook id");
         const parsed = updateSpaceWebhookRequest.parse(patch);
         const label = parsed.label ?? parsed.name;
-        const events = parsed.events ?? parsed.filters?.events;
         const body: Record<string, unknown> = {};
         if (parsed.url !== undefined) body.url = parsed.url;
         if (label !== undefined) body.label = label;
-        if (events !== undefined) body.events = events;
-        if (parsed.filters !== undefined) body.filters = parsed.filters;
+        if (parsed.events !== undefined) body.events = parsed.events;
         if (parsed.enabled !== undefined) body.enabled = parsed.enabled;
         return http.json(
           { method: "PATCH", path: `/spaces/public/${slugSeg}/webhooks/${hookSeg}`, body, signal },
@@ -409,7 +402,7 @@ export function createPublicSpaces(
         signal?: AbortSignal,
       ): Promise<DeleteSpaceWebhookResponse> {
         requireAuth();
-        const slugSeg = encodePathSegment(slug, "space slug");
+        const slugSeg = encodeSpaceSlug(slug);
         const hookSeg = encodePathSegment(id, "webhook id");
         return http.json(
           { method: "DELETE", path: `/spaces/public/${slugSeg}/webhooks/${hookSeg}`, signal },
@@ -423,7 +416,7 @@ export function createPublicSpaces(
         signal?: AbortSignal,
       ): Promise<TestSpaceWebhookResponse> {
         requireAuth();
-        const slugSeg = encodePathSegment(slug, "space slug");
+        const slugSeg = encodeSpaceSlug(slug);
         const hookSeg = encodePathSegment(id, "webhook id");
         return http.json(
           { method: "POST", path: `/spaces/public/${slugSeg}/webhooks/${hookSeg}/test`, signal },

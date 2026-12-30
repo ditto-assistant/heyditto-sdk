@@ -94,13 +94,13 @@ import { createPublicSpaces } from "@heyditto/sdk/spaces";
 const hub = createPublicSpaces();
 const { spaces } = await hub.list();
 const bittensor = await hub.get("bittensor");
-const { memories } = await hub.search("bittensor", { query: "SN118 validator updates", limit: 10 });
+const { hits } = await hub.search("bittensor", { query: "SN118 validator updates", limit: 10 });
 
 // Pass a Router key for higher rate limits and space webhooks:
 const authedHub = createPublicSpaces(process.env.DITTO_ROUTER_KEY!);
 await authedHub.webhooks.create("bittensor", {
   url: "https://your-site.com/api/space-events",
-  filters: { subjects: ["Subnet 118"] },
+  events: ["space.memory.published"],
 });
 ```
 
