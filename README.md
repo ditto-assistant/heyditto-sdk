@@ -1,9 +1,105 @@
 # HeyDitto SDK
 
-Use Ditto Router for chat, audio prompts and Dreams. The SDK ships JavaScript and generated TypeScript declarations. Runtime schemas check inputs and Dreams responses. Supports Node 22+ and modern browsers. MIT licensed.
+Use Ditto Router, Dreams, Bittensor Discord feeds & webhooks, Headless Agents, Public Spaces, and Ditto Files. The SDK ships JavaScript and generated TypeScript declarations with strict Zod v4 schemas. Supports Node 22+, Cloudflare Workers, Vercel Edge, Deno, and modern browsers. MIT licensed.
 
 ```sh
 npm install @heyditto/sdk
+```
+
+## Add a Bittensor Discord webhook to your site (10 lines)
+
+Backed by Ditto's shared funded read credential — zero Discord bot setup required.
+
+```ts
+import { createBittensorDiscord, verifyDittoWebhook } from "@heyditto/sdk/bittensor";
+
+const bt = createBittensorDiscord(process.env.DITTO_ROUTER_KEY!);
+const { id, secret } = await bt.webhooks.create({
+  url: "https://your-site.com/api/bittensor-webhook",
+  netuids: [118, 64],
+  ownersOnly: true,
+});
+
+// In your webhook route (Node 22+, Next.js, Cloudflare Workers, Vercel Edge, Deno):
+const rawBody = await req.text();
+await verifyDittoWebhook({ headers: req.headers, rawBody, secret });
+const { data } = JSON.parse(rawBody); // { channel_id, netuid, messages }
+```
+
+You can also list channels, read messages, search across subnets, and manage webhooks:
+
+```ts
+const { channels } = await bt.listChannels({ category: "subnet" });
+const { messages } = await bt.readMessages({ netuid: 118, ownersOnly: true, limit: 25 });
+const { hits } = await bt.search({ query: "release", netuids: [118] });
+await bt.webhooks.test(id);
+```
+
+`verifyDittoWebhook` uses pure Web Crypto HMAC-SHA256 with constant-time comparison over `"${timestamp}.${rawBody}"` (`X-Ditto-Signature-256`, `X-Ditto-Timestamp`, `X-Ditto-Event-Id`) and defaults to a 300-second replay tolerance.
+
+## Call Ditto Agents headlessly or embed on your site
+
+```ts
+import { createAgents } from "@heyditto/sdk/agents";
+
+const agents = createAgents(process.env.DITTO_ROUTER_KEY!);
+
+// Synchronous turn
+const reply = await agents.send({ agentId: "your-agent-id", message: "Summarize SN118 updates" });
+
+// Streaming SSE turn
+for await (const evt of agents.stream({ agentId: "your-agent-id", message: "Stream latest news" })) {
+  if (evt.event === "turn.delta") process.stdout.write(evt.data.delta);
+}
+
+// Subscribe to agent outbound webhooks
+const hook = await agents.webhooks.create({
+  agentId: "your-agent-id",
+  url: "https://your-site.com/api/agent-events",
+  events: ["turn.completed", "watch.alert"],
+});
+
+// Enable origin-locked browser embeds (server-side once)
+const { embed_id } = await agents.embed.configure("your-agent-id", {
+  enabled: true,
+  allowedOrigins: ["https://your-site.com"],
+  rateLimitPerMinute: 30,
+});
+```
+
+In the browser, never expose your Router key — use `createAgentEmbed` with the publishable `embed_id`:
+
+```ts
+import { createAgentEmbed } from "@heyditto/sdk/agents";
+
+const embed = createAgentEmbed({
+  embedId: "emb_...",
+  container: document.getElementById("ditto-agent"), // optional drop-in widget
+});
+
+// Or drive it headlessly in React / Solid / Vue:
+for await (const evt of embed.stream("What changed on SN118 today?")) {
+  if (evt.event === "turn.delta") console.log(evt.data.delta);
+}
+```
+
+## Read and search Public Spaces ("Ditto Hub")
+
+```ts
+import { createPublicSpaces } from "@heyditto/sdk/spaces";
+
+// Anonymous reads work with no API key:
+const hub = createPublicSpaces();
+const { spaces } = await hub.list();
+const bittensor = await hub.get("bittensor");
+const { memories } = await hub.search("bittensor", { query: "SN118 validator updates", limit: 10 });
+
+// Pass a Router key for higher rate limits and space webhooks:
+const authedHub = createPublicSpaces(process.env.DITTO_ROUTER_KEY!);
+await authedHub.webhooks.create("bittensor", {
+  url: "https://your-site.com/api/space-events",
+  filters: { subjects: ["Subnet 118"] },
+});
 ```
 
 ## Use Dreams with your own vector database

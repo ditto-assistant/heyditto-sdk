@@ -1,0 +1,430 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createAgents, createAgentEmbed, DittoApiError } from "@heyditto/sdk/agents";
+
+function sseResponse(chunks, status = 200) {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status,
+    headers: { "Content-Type": "text/event-stream", "x-request-id": "req_sse" },
+  });
+}
+
+test("createAgents handles sync send, async send + getTurn, and typed SSE streaming", async () => {
+  const calls = [];
+  const agents = createAgents("ditto_inf_agent", {
+    transport: async (url, init) => {
+      calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
+      if (init.method === "GET" && url.endsWith("/turns/turn_async")) {
+        return Response.json({
+          turn_id: "turn_async",
+          agent_id: "agent_118",
+          thread_id: "thr_1",
+          status: "completed",
+          output: "Async result ready.",
+          usage: { credits: 12 },
+        });
+      }
+      const req = JSON.parse(init.body);
+      if (req.mode === "stream") {
+        assert.equal(init.headers.Accept, "text/event-stream");
+        return sseResponse([
+          'event: turn.started\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1"}\n\n',
+          ': keepalive comment\n',
+          'event: turn.delta\ndata: {"turn_id":"t_1","delta":"Hello "}\n\nevent: turn.delta\ndata: {"turn_id":"t_1","delta":"SN118!"}\n\n',
+          'event: ping\ndata: ok\n\n',
+          'event: future.metric\ndata: {"ignored":true}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1","output":"Hello SN118!","usage":{"credits":5}}\n\n',
+          'event: done\ndata: [DONE]\n\n',
+        ]);
+      }
+      if (req.mode === "async") {
+        return Response.json(
+          { turn_id: "turn_async", agent_id: "agent_118", thread_id: "thr_1", status: "queued" },
+          { status: 202 },
+        );
+      }
+      return Response.json({
+        turn_id: "t_sync",
+        agent_id: "agent_118",
+        thread_id: "thr_1",
+        status: "completed",
+        output: "SN118 is healthy.",
+        usage: { credits: 4 },
+      });
+    },
+  });
+
+  const sync = await agents.send({
+    agentId: "agent_118",
+    message: "Status update?",
+    externalUserId: "user_9",
+    webhookUrl: "https://app.example/hook",
+    metadata: { source: "web" },
+  });
+  assert.equal(sync.output, "SN118 is healthy.");
+  assert.deepEqual(calls[0].body, {
+    input: "Status update?",
+    external_user_id: "user_9",
+    mode: "sync",
+    webhook_url: "https://app.example/hook",
+    metadata: { source: "web" },
+  });
+
+  const queued = await agents.send({ agentId: "agent_118", message: "Deep audit", mode: "async" });
+  assert.equal(queued.status, "queued");
+  const polled = await agents.getTurn("agent_118", queued.turn_id);
+  assert.equal(polled.output, "Async result ready.");
+
+  const events = [];
+  for await (const evt of agents.stream({ agentId: "agent_118", message: "Stream it", threadId: "thr_1" })) {
+    events.push(evt);
+  }
+  assert.deepEqual(
+    events.map(e => e.event),
+    ["turn.started", "turn.delta", "turn.delta", "turn.completed"],
+  );
+  assert.equal(events[1].data.delta + events[2].data.delta, "Hello SN118!");
+  assert.equal(events[3].data.usage.credits, 5);
+});
+
+test("createAgents webhooks CRUD + test and embed config management", async () => {
+  const calls = [];
+  const hook = {
+    id: "awh_1",
+    agent_id: "agent_118",
+    url: "https://site.example/agent-hook",
+    label: "Alerts",
+    events: ["turn.completed", "watch.alert"],
+    enabled: true,
+  };
+  const embedCfg = {
+    embed_id: "emb_118",
+    agent_id: "agent_118",
+    enabled: true,
+    headless_enabled: true,
+    allowed_origins: ["https://mybittensor.site"],
+    rate_limit_rpm: 30,
+    daily_spend_cap_credits: 500000,
+    scope: "chat",
+    updated_at: "2026-12-29T21:00:00Z",
+  };
+
+  const agents = createAgents("ditto_inf_agent", {
+    transport: async (url, init) => {
+      calls.push({ url, method: init.method, body: init.body ? JSON.parse(init.body) : undefined });
+      if (url.endsWith("/webhooks") && init.method === "POST") {
+        return Response.json({ ...hook, secret: "whsec_agent_secret" }, { status: 201 });
+      }
+      if (url.endsWith("/webhooks") && init.method === "GET") {
+        return Response.json({ webhooks: [hook] });
+      }
+      if (url.endsWith("/webhooks/awh_1") && init.method === "PATCH") {
+        return Response.json({ ...hook, enabled: false });
+      }
+      if (url.endsWith("/webhooks/awh_1/test") && init.method === "POST") {
+        return Response.json({ event_id: "evt_t", webhook_id: "awh_1", ok: true, http_status: 200, duration_ms: 42 });
+      }
+      if (url.endsWith("/webhooks/awh_1") && init.method === "DELETE") {
+        return Response.json({ id: "awh_1", deleted: true });
+      }
+      if (url.endsWith("/embed-config")) {
+        return Response.json(embedCfg);
+      }
+      return Response.json({}, { status: 404 });
+    },
+  });
+
+  const created = await agents.webhooks.create({
+    agentId: "agent_118",
+    url: "https://site.example/agent-hook",
+    name: "Alerts",
+    events: ["turn.completed", "watch.alert"],
+  });
+  assert.equal(created.secret, "whsec_agent_secret");
+  assert.equal((await agents.webhooks.list("agent_118")).webhooks.length, 1);
+  assert.equal((await agents.webhooks.update("agent_118", "awh_1", { enabled: false })).enabled, false);
+  assert.equal((await agents.webhooks.test("agent_118", "awh_1")).ok, true);
+  assert.equal((await agents.webhooks.delete("agent_118", "awh_1")).deleted, true);
+
+  const configured = await agents.embed.configure("agent_118", {
+    enabled: true,
+    headlessEnabled: true,
+    allowedOrigins: ["https://mybittensor.site"],
+    dailySpendCapCredits: 500000,
+    rateLimitPerMinute: 30,
+  });
+  assert.equal(configured.embed_id, "emb_118");
+  assert.deepEqual(calls.at(-1).body, {
+    enabled: true,
+    allowed_origins: ["https://mybittensor.site"],
+    headless_enabled: true,
+    daily_spend_cap_credits: 500000,
+    rate_limit_rpm: 30,
+  });
+
+  const fetched = await agents.embed.getConfig("agent_118");
+  assert.equal(fetched.rate_limit_rpm, 30);
+
+  // Reject bad origins (with paths or non-https non-localhost)
+  await assert.rejects(
+    agents.embed.configure("agent_118", { enabled: true, allowedOrigins: ["https://site.example/path"] }),
+    { name: "ZodError" },
+  );
+  await assert.rejects(
+    agents.embed.configure("agent_118", { enabled: true, allowedOrigins: ["http://remote.example"] }),
+    { name: "ZodError" },
+  );
+});
+
+test("createAgentEmbed mints origin-locked sessions without server keys and blocks cross-origin turns_url", async () => {
+  let mintCount = 0;
+  let turnsUrl = "/api/v5/embed/agents/emb_118/turns";
+  const seenHeaders = [];
+
+  const embed = createAgentEmbed({
+    embedId: "emb_118",
+    origin: "https://builder.example",
+    externalUserId: "visitor_42",
+    transport: async (url, init) => {
+      seenHeaders.push({ url, headers: init.headers });
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.redirect, "error");
+      if (url.endsWith("/sessions")) {
+        mintCount++;
+        assert.equal(init.headers.Authorization, undefined);
+        assert.equal(init.headers.Origin, "https://builder.example");
+        return Response.json(
+          {
+            session_token: `ditto_emb_tok_${mintCount}`,
+            embed_id: "emb_118",
+            agent_id: "agent_118",
+            thread_id: "thr_embed_1",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+            turns_url: turnsUrl,
+          },
+          { status: 201 },
+        );
+      }
+      assert.equal(init.headers.Authorization, `Bearer ditto_emb_tok_${mintCount}`);
+      const req = JSON.parse(init.body);
+      if (req.stream) {
+        return sseResponse([
+          'event: turn.delta\ndata: {"turn_id":"t_e2","delta":"Streamed!"}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t_e2","agent_id":"agent_118","thread_id":"thr_embed_1","output":"Streamed!"}\n\n',
+        ]);
+      }
+      return Response.json({
+        turn_id: "t_e1",
+        agent_id: "agent_118",
+        thread_id: "thr_embed_1",
+        status: "completed",
+        output: "Welcome!",
+      });
+    },
+  });
+
+  // Concurrent sends share a single session mint
+  const [r1, r2] = await Promise.all([embed.send("Hi"), embed.send("Again")]);
+  assert.equal(r1.output, "Welcome!");
+  assert.equal(r2.output, "Welcome!");
+  assert.equal(mintCount, 1);
+
+  // Streaming reuses cached session
+  const streamed = [];
+  for await (const evt of embed.stream("Stream please")) {
+    streamed.push(evt);
+  }
+  assert.equal(mintCount, 1);
+  assert.equal(streamed.at(-1).data.output, "Streamed!");
+
+  // Reset forces a fresh session
+  embed.reset();
+  assert.equal(embed.session, undefined);
+  await embed.send("Fresh thread");
+  assert.equal(mintCount, 2);
+
+  // Cross-origin turns_url from a compromised proxy is rejected before token use
+  turnsUrl = "https://attacker.example/api/v5/embed/agents/emb_118/turns";
+  embed.reset();
+  await assert.rejects(
+    embed.send("Should fail"),
+    e => e instanceof DittoApiError && e.code === "invalid_turns_url",
+  );
+});
+
+test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, and 401 session reset", async () => {
+  const agents = createAgents("ditto_inf_agent", {
+    transport: async () =>
+      sseResponse([
+        "event: turn.delta\r\ndata: {\"turn_id\":\"t1\",",
+        "\"delta\":\"hello 🌐\"}\r\n\r\n",
+        "event: turn.failed\r\ndata: {\"turn_id\":\"t1\",\r\ndata: \"code\":\"spend_cap\",\"message\":\"Daily cap reached\"}\r\n\r\n",
+      ]),
+  });
+
+  const events = [];
+  for await (const evt of agents.stream({ agentId: "a1", message: "test" })) {
+    events.push(evt);
+  }
+  assert.equal(events.length, 2);
+  assert.deepEqual(events[0], { event: "turn.delta", data: { turn_id: "t1", delta: "hello 🌐" } });
+  assert.deepEqual(events[1], {
+    event: "turn.failed",
+    data: { turn_id: "t1", code: "spend_cap", message: "Daily cap reached" },
+  });
+
+  // Oversized SSE data, event, and id fields are rejected cleanly and retain x-request-id
+  const oversizedPayloads = [
+    "event: turn.delta\ndata: " + "x".repeat(2 * 1024 * 1024 + 64) + "\n\n",
+    "event: " + "e".repeat(2 * 1024 * 1024 + 64) + "\ndata: {}\n\n",
+    "id: " + "i".repeat(2 * 1024 * 1024 + 64) + "\nevent: turn.delta\ndata: {\"turn_id\":\"t1\",\"delta\":\"ok\"}\n\n",
+    "id: " + "i".repeat(2 * 1024 * 1024 + 64) + "\0\nevent: turn.delta\ndata: {\"turn_id\":\"t1\",\"delta\":\"ok\"}\n\n",
+  ];
+  for (const payload of oversizedPayloads) {
+    const huge = createAgents("ditto_inf_agent", {
+      transport: async () => sseResponse([payload]),
+    });
+    await assert.rejects(async () => {
+      for await (const _ of huge.stream({ agentId: "a1", message: "big" })) {
+        // consume
+      }
+    }, e => e instanceof DittoApiError && e.code === "stream_event_too_large" && e.requestId === "req_sse");
+  }
+
+  // Embedded widget stops processing events after turn.completed / turn.failed
+  const makeFakeDom = () => {
+    const makeEl = tag => {
+      const listeners = new Map();
+      const el = {
+        tagName: tag.toUpperCase(),
+        className: "",
+        textContent: "",
+        value: "",
+        type: "",
+        placeholder: "",
+        autocomplete: "",
+        disabled: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        children: [],
+        attrs: {},
+        ownerDocument: null,
+        setAttribute(k, v) { this.attrs[k] = v; },
+        append(...nodes) { this.children.push(...nodes); },
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        removeEventListener(type) { listeners.delete(type); },
+        remove() { this.removed = true; },
+        listeners,
+      };
+      return el;
+    };
+    const doc = { createElement(tag) { const el = makeEl(tag); el.ownerDocument = doc; return el; } };
+    const host = makeEl("div");
+    host.ownerDocument = doc;
+    return { doc, host };
+  };
+
+  const prevDocument = globalThis.document;
+  try {
+    for (const scenario of [
+      {
+        chunks: [
+          'event: turn.delta\ndata: {"turn_id":"t1","delta":"Hi"}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t1","agent_id":"a1","thread_id":"thr_1","output":"Final answer"}\n\n',
+          'event: turn.delta\ndata: {"turn_id":"t1","delta":" stale trailing delta"}\n\n',
+        ],
+        expectedText: "Final answer",
+        expectedClass: "msg a",
+      },
+      {
+        chunks: [
+          'event: turn.failed\ndata: {"turn_id":"t1","code":"cap","message":"Budget exceeded"}\n\n',
+          'event: turn.delta\ndata: {"turn_id":"t1","delta":" should not overwrite error"}\n\n',
+        ],
+        expectedText: "Budget exceeded",
+        expectedClass: "msg err",
+      },
+    ]) {
+      const { doc, host } = makeFakeDom();
+      globalThis.document = doc;
+      const widget = createAgentEmbed({
+        embedId: "emb_widget",
+        container: host,
+        transport: async url => {
+          if (url.endsWith("/sessions")) {
+            return Response.json(
+              {
+                session_token: "tok_w",
+                embed_id: "emb_widget",
+                agent_id: "a1",
+                thread_id: "thr_1",
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+                turns_url: "/api/v5/embed/agents/emb_widget/turns",
+              },
+              { status: 201 },
+            );
+          }
+          return sseResponse(scenario.chunks);
+        },
+      });
+      const box = host.children[0].children[1];
+      const log = box.children[1];
+      const form = box.children[2];
+      form.children[0].value = "hello";
+      await form.listeners.get("submit")({ preventDefault() {} });
+      const replyBubble = log.children[1];
+      assert.equal(replyBubble.textContent, scenario.expectedText);
+      assert.equal(replyBubble.className, scenario.expectedClass);
+      widget.unmount();
+    }
+  } finally {
+    globalThis.document = prevDocument;
+  }
+
+  // 401 on embed turn invalidates cached session so next call re-mints
+  let mints = 0;
+  let turnCalls = 0;
+  const embed = createAgentEmbed({
+    embedId: "emb_retry",
+    transport: async (url) => {
+      if (url.endsWith("/sessions")) {
+        mints++;
+        return Response.json(
+          {
+            session_token: `tok_${mints}`,
+            embed_id: "emb_retry",
+            agent_id: "a1",
+            thread_id: "thr_1",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+            turns_url: "/api/v5/embed/agents/emb_retry/turns",
+          },
+          { status: 201 },
+        );
+      }
+      turnCalls++;
+      if (turnCalls === 1) {
+        return Response.json({ error: { code: "session_expired" } }, { status: 401 });
+      }
+      return Response.json({
+        turn_id: "t2",
+        agent_id: "a1",
+        thread_id: "thr_1",
+        status: "completed",
+        output: "Recovered",
+      });
+    },
+  });
+  await assert.rejects(embed.send("first"), e => e instanceof DittoApiError && e.status === 401);
+  assert.equal(embed.session, undefined);
+  assert.equal((await embed.send("second")).output, "Recovered");
+  assert.equal(mints, 2);
+});
