@@ -18,37 +18,44 @@ function sseResponse(chunks, status = 200) {
   });
 }
 
-test("createAgents handles sync send, async send + getTurn, and typed SSE streaming", async () => {
+test("createAgents handles sync send, async send + getTurn, ?kg= scoping, and typed SSE streaming", async () => {
   const calls = [];
   const agents = createAgents("ditto_inf_agent", {
+    kg: "bittensor",
     transport: async (url, init) => {
       calls.push({ url, method: init.method, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
-      if (init.method === "GET" && url.endsWith("/turns/turn_async")) {
+      const parsedUrl = new URL(url);
+      if (init.method === "GET" && parsedUrl.pathname.endsWith("/turns/turn_async")) {
+        assert.equal(parsedUrl.searchParams.get("kg"), "bittensor");
         return Response.json({
           turn_id: "turn_async",
           agent_id: "agent_118",
           thread_id: "thr_1",
           status: "completed",
-          output: "Async result ready.",
-          usage: { credits: 12 },
+          answer: "Async result ready.",
+          structured: { ok: true },
+          usage: { input_tokens: 120, output_tokens: 45, total_tokens: 165, credits_used: 12 },
+          created_at: "2026-12-30T08:00:00Z",
+          completed_at: "2026-12-30T08:00:03Z",
         });
       }
       const req = JSON.parse(init.body);
-      if (req.mode === "stream") {
+      if (req.stream === true) {
         assert.equal(init.headers.Accept, "text/event-stream");
+        assert.equal(req.mode, undefined);
         return sseResponse([
-          'event: turn.started\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1"}\n\n',
+          'event: turn.started\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1","status":"running"}\n\n',
           ': keepalive comment\n',
           'event: turn.delta\ndata: {"turn_id":"t_1","delta":"Hello "}\n\nevent: turn.delta\ndata: {"turn_id":"t_1","delta":"SN118!"}\n\n',
           'event: ping\ndata: ok\n\n',
           'event: future.metric\ndata: {"ignored":true}\n\n',
-          'event: turn.completed\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1","output":"Hello SN118!","usage":{"credits":5}}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t_1","agent_id":"agent_118","thread_id":"thr_1","status":"completed","answer":"Hello SN118!","usage":{"input_tokens":10,"output_tokens":5,"total_tokens":15,"credits_used":5},"created_at":"2026-12-30T08:00:00Z","completed_at":"2026-12-30T08:00:01Z"}\n\n',
           'event: done\ndata: [DONE]\n\n',
         ]);
       }
       if (req.mode === "async") {
         return Response.json(
-          { turn_id: "turn_async", agent_id: "agent_118", thread_id: "thr_1", status: "queued" },
+          { turn_id: "turn_async", agent_id: "agent_118", thread_id: "thr_1", status: "queued", created_at: "2026-12-30T08:00:00Z" },
           { status: 202 },
         );
       }
@@ -57,8 +64,10 @@ test("createAgents handles sync send, async send + getTurn, and typed SSE stream
         agent_id: "agent_118",
         thread_id: "thr_1",
         status: "completed",
-        output: "SN118 is healthy.",
-        usage: { credits: 4 },
+        answer: "SN118 is healthy.",
+        usage: { input_tokens: 40, output_tokens: 12, total_tokens: 52, credits_used: 4 },
+        created_at: "2026-12-30T08:00:00Z",
+        completed_at: "2026-12-30T08:00:01Z",
       });
     },
   });
@@ -67,22 +76,32 @@ test("createAgents handles sync send, async send + getTurn, and typed SSE stream
     agentId: "agent_118",
     message: "Status update?",
     externalUserId: "user_9",
+    waitSeconds: 30,
+    outputSchema: { type: "object" },
     webhookUrl: "https://app.example/hook",
-    metadata: { source: "web" },
+    webhookSecret: "whsec_inline",
+    clientMessageId: "cmsg_1",
   });
-  assert.equal(sync.output, "SN118 is healthy.");
+  assert.equal(sync.answer, "SN118 is healthy.");
+  assert.equal(sync.usage?.credits_used, 4);
+  assert.equal(new URL(calls[0].url).searchParams.get("kg"), "bittensor");
   assert.deepEqual(calls[0].body, {
-    input: "Status update?",
+    message: "Status update?",
     external_user_id: "user_9",
     mode: "sync",
+    wait_seconds: 30,
+    output_schema: { type: "object" },
+    client_message_id: "cmsg_1",
     webhook_url: "https://app.example/hook",
-    metadata: { source: "web" },
+    webhook_secret: "whsec_inline",
   });
 
-  const queued = await agents.send({ agentId: "agent_118", message: "Deep audit", mode: "async" });
+  const queued = await agents.send({ agentId: "agent_118", message: "Deep audit", mode: "async", kg: "custom-space" });
   assert.equal(queued.status, "queued");
+  assert.equal(new URL(calls[1].url).searchParams.get("kg"), "custom-space");
   const polled = await agents.getTurn("agent_118", queued.turn_id);
-  assert.equal(polled.output, "Async result ready.");
+  assert.equal(polled.answer, "Async result ready.");
+  assert.deepEqual(polled.structured, { ok: true });
 
   const events = [];
   for await (const evt of agents.stream({ agentId: "agent_118", message: "Stream it", threadId: "thr_1" })) {
@@ -92,8 +111,10 @@ test("createAgents handles sync send, async send + getTurn, and typed SSE stream
     events.map(e => e.event),
     ["turn.started", "turn.delta", "turn.delta", "turn.completed"],
   );
+  assert.equal(events[0].data.status, "running");
   assert.equal(events[1].data.delta + events[2].data.delta, "Hello SN118!");
-  assert.equal(events[3].data.usage.credits, 5);
+  assert.equal(events[3].data.answer, "Hello SN118!");
+  assert.equal(events[3].data.usage?.credits_used, 5);
 });
 
 test("createAgents webhooks CRUD + test and embed config management", async () => {
@@ -101,21 +122,31 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
   const hook = {
     id: "awh_1",
     agent_id: "agent_118",
+    kg_id: "kg_bt",
+    company_id: "co_1",
     url: "https://site.example/agent-hook",
     label: "Alerts",
     events: ["turn.completed", "watch.alert"],
     enabled: true,
+    failure_count: 0,
+    created_at: "2026-12-30T08:00:00Z",
+    updated_at: "2026-12-30T08:00:00Z",
   };
   const embedCfg = {
-    embed_id: "emb_118",
     agent_id: "agent_118",
-    enabled: true,
+    kg_id: "kg_bt",
+    company_id: "co_1",
+    embed_id: "emb_118",
     headless_enabled: true,
+    embed_enabled: true,
     allowed_origins: ["https://mybittensor.site"],
     rate_limit_rpm: 30,
     daily_spend_cap_credits: 500000,
-    scope: "chat",
-    updated_at: "2026-12-29T21:00:00Z",
+    daily_spend_used_credits: 1200,
+    scope: "readonly",
+    metadata: { theme: "dark" },
+    created_at: "2026-12-30T07:00:00Z",
+    updated_at: "2026-12-30T08:00:00Z",
   };
 
   const agents = createAgents("ditto_inf_agent", {
@@ -131,7 +162,7 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
         return Response.json({ ...hook, enabled: false });
       }
       if (url.endsWith("/webhooks/awh_1/test") && init.method === "POST") {
-        return Response.json({ event_id: "evt_t", webhook_id: "awh_1", ok: true, http_status: 200, duration_ms: 42 });
+        return Response.json({ delivered: true, http_status: 200, duration_ms: 42, event_id: "evt_t" });
       }
       if (url.endsWith("/webhooks/awh_1") && init.method === "DELETE") {
         return Response.json({ id: "awh_1", deleted: true });
@@ -150,76 +181,105 @@ test("createAgents webhooks CRUD + test and embed config management", async () =
     events: ["turn.completed", "watch.alert"],
   });
   assert.equal(created.secret, "whsec_agent_secret");
+  assert.equal(created.kg_id, "kg_bt");
   assert.equal((await agents.webhooks.list("agent_118")).webhooks.length, 1);
   assert.equal((await agents.webhooks.update("agent_118", "awh_1", { enabled: false })).enabled, false);
-  assert.equal((await agents.webhooks.test("agent_118", "awh_1")).ok, true);
+  const tested = await agents.webhooks.test("agent_118", "awh_1");
+  assert.equal(tested.delivered, true);
+  assert.equal(tested.event_id, "evt_t");
   assert.equal((await agents.webhooks.delete("agent_118", "awh_1")).deleted, true);
 
   const configured = await agents.embed.configure("agent_118", {
-    enabled: true,
+    embedEnabled: true,
     headlessEnabled: true,
     allowedOrigins: ["https://mybittensor.site"],
     dailySpendCapCredits: 500000,
     rateLimitPerMinute: 30,
+    scope: "readonly",
+    metadata: { theme: "dark" },
+    rotateEmbedId: true,
   });
   assert.equal(configured.embed_id, "emb_118");
-  assert.deepEqual(calls.at(-1).body, {
-    enabled: true,
-    allowed_origins: ["https://mybittensor.site"],
+  assert.equal(configured.embed_enabled, true);
+  assert.equal(configured.daily_spend_used_credits, 1200);
+  const putCall = calls.at(-1);
+  assert.equal(putCall.method, "PUT");
+  assert.deepEqual(putCall.body, {
+    embed_enabled: true,
     headless_enabled: true,
+    allowed_origins: ["https://mybittensor.site"],
     daily_spend_cap_credits: 500000,
     rate_limit_rpm: 30,
+    scope: "readonly",
+    metadata: { theme: "dark" },
+    rotate_embed_id: true,
   });
 
   const fetched = await agents.embed.getConfig("agent_118");
   assert.equal(fetched.rate_limit_rpm, 30);
 
-  // Reject bad origins (with paths or non-https non-localhost)
+  // Reject bad origins, invalid scope, and conflicting enabled/embedEnabled aliases
   await assert.rejects(
-    agents.embed.configure("agent_118", { enabled: true, allowedOrigins: ["https://site.example/path"] }),
+    agents.embed.configure("agent_118", { embedEnabled: true, allowedOrigins: ["https://site.example/path"] }),
     { name: "ZodError" },
   );
   await assert.rejects(
-    agents.embed.configure("agent_118", { enabled: true, allowedOrigins: ["http://remote.example"] }),
+    agents.embed.configure("agent_118", { embedEnabled: true, allowedOrigins: ["http://remote.example"] }),
+    { name: "ZodError" },
+  );
+  await assert.rejects(
+    agents.embed.configure("agent_118", { embedEnabled: true, scope: "admin" }),
+    { name: "ZodError" },
+  );
+  await assert.rejects(
+    agents.embed.configure("agent_118", { embedEnabled: true, enabled: false }),
     { name: "ZodError" },
   );
 });
 
-test("createAgentEmbed mints origin-locked sessions without server keys and blocks cross-origin turns_url", async () => {
+test("createAgentEmbed mints origin-locked sessions (without turns_url) and blocks cross-origin turns_url if supplied", async () => {
   let mintCount = 0;
-  let turnsUrl = "/api/v5/embed/agents/emb_118/turns";
-  const seenHeaders = [];
+  let extraTurnsUrl;
+  const seenRequests = [];
 
   const embed = createAgentEmbed({
     embedId: "emb_118",
     origin: "https://builder.example",
     externalUserId: "visitor_42",
     transport: async (url, init) => {
-      seenHeaders.push({ url, headers: init.headers });
+      seenRequests.push({ url, headers: init.headers, body: init.body ? JSON.parse(init.body) : undefined });
       assert.equal(init.credentials, "omit");
       assert.equal(init.redirect, "error");
       if (url.endsWith("/sessions")) {
         mintCount++;
         assert.equal(init.headers.Authorization, undefined);
         assert.equal(init.headers.Origin, "https://builder.example");
-        return Response.json(
-          {
-            session_token: `ditto_emb_tok_${mintCount}`,
-            embed_id: "emb_118",
-            agent_id: "agent_118",
-            thread_id: "thr_embed_1",
-            expires_at: new Date(Date.now() + 300_000).toISOString(),
-            turns_url: turnsUrl,
-          },
-          { status: 201 },
-        );
+        const sessionPayload = {
+          session_id: `sess_${mintCount}`,
+          embed_id: "emb_118",
+          agent_id: "agent_118",
+          agent_name: "SN118 Bot",
+          session_token: `ditto_emb_tok_${mintCount}`,
+          origin: "https://builder.example",
+          external_user_id: "visitor_42",
+          thread_id: "thr_embed_1",
+          expires_at: new Date(Date.now() + 300_000).toISOString(),
+          created_at: new Date().toISOString(),
+        };
+        if (extraTurnsUrl !== undefined) {
+          sessionPayload.turns_url = extraTurnsUrl;
+        }
+        return Response.json(sessionPayload, { status: 201 });
       }
+      assert.equal(url, "https://api.heyditto.ai/api/v5/embed/agents/emb_118/turns");
       assert.equal(init.headers.Authorization, `Bearer ditto_emb_tok_${mintCount}`);
       const req = JSON.parse(init.body);
+      assert.equal(req.input, undefined);
+      assert.equal(req.mode, undefined);
       if (req.stream) {
         return sseResponse([
           'event: turn.delta\ndata: {"turn_id":"t_e2","delta":"Streamed!"}\n\n',
-          'event: turn.completed\ndata: {"turn_id":"t_e2","agent_id":"agent_118","thread_id":"thr_embed_1","output":"Streamed!"}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t_e2","agent_id":"agent_118","thread_id":"thr_embed_1","status":"completed","answer":"Streamed!"}\n\n',
         ]);
       }
       return Response.json({
@@ -227,24 +287,33 @@ test("createAgentEmbed mints origin-locked sessions without server keys and bloc
         agent_id: "agent_118",
         thread_id: "thr_embed_1",
         status: "completed",
-        output: "Welcome!",
+        answer: "Welcome!",
       });
     },
   });
 
-  // Concurrent sends share a single session mint
-  const [r1, r2] = await Promise.all([embed.send("Hi"), embed.send("Again")]);
-  assert.equal(r1.output, "Welcome!");
-  assert.equal(r2.output, "Welcome!");
+  // Concurrent sends share a single session mint and send { message, ... }
+  const [r1, r2] = await Promise.all([
+    embed.send("Hi", { waitSeconds: 45 }),
+    embed.send("Again"),
+  ]);
+  assert.equal(r1.answer, "Welcome!");
+  assert.equal(r2.answer, "Welcome!");
   assert.equal(mintCount, 1);
+  assert.deepEqual(seenRequests[1].body, { message: "Hi", wait_seconds: 45 });
 
   // Streaming reuses cached session
   const streamed = [];
-  for await (const evt of embed.stream("Stream please")) {
+  for await (const evt of embed.stream("Stream please", { outputSchema: { type: "object" } })) {
     streamed.push(evt);
   }
   assert.equal(mintCount, 1);
-  assert.equal(streamed.at(-1).data.output, "Streamed!");
+  assert.equal(streamed.at(-1).data.answer, "Streamed!");
+  assert.deepEqual(seenRequests.at(-1).body, {
+    message: "Stream please",
+    stream: true,
+    output_schema: { type: "object" },
+  });
 
   // Reset forces a fresh session
   embed.reset();
@@ -252,8 +321,8 @@ test("createAgentEmbed mints origin-locked sessions without server keys and bloc
   await embed.send("Fresh thread");
   assert.equal(mintCount, 2);
 
-  // Cross-origin turns_url from a compromised proxy is rejected before token use
-  turnsUrl = "https://attacker.example/api/v5/embed/agents/emb_118/turns";
+  // Cross-origin turns_url from a compromised proxy is still rejected before token use
+  extraTurnsUrl = "https://attacker.example/api/v5/embed/agents/emb_118/turns";
   embed.reset();
   await assert.rejects(
     embed.send("Should fail"),
@@ -267,7 +336,7 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
       sseResponse([
         "event: turn.delta\r\ndata: {\"turn_id\":\"t1\",",
         "\"delta\":\"hello 🌐\"}\r\n\r\n",
-        "event: turn.failed\r\ndata: {\"turn_id\":\"t1\",\r\ndata: \"code\":\"spend_cap\",\"message\":\"Daily cap reached\"}\r\n\r\n",
+        "event: turn.failed\r\ndata: {\"turn_id\":\"t1\",\"agent_id\":\"a1\",\"thread_id\":\"thr_1\",\"status\":\"failed\",\r\ndata: \"error\":{\"code\":\"spend_cap\",\"message\":\"Daily cap reached\",\"retryable\":false}}\r\n\r\n",
       ]),
   });
 
@@ -279,7 +348,13 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
   assert.deepEqual(events[0], { event: "turn.delta", data: { turn_id: "t1", delta: "hello 🌐" } });
   assert.deepEqual(events[1], {
     event: "turn.failed",
-    data: { turn_id: "t1", code: "spend_cap", message: "Daily cap reached" },
+    data: {
+      turn_id: "t1",
+      agent_id: "a1",
+      thread_id: "thr_1",
+      status: "failed",
+      error: { code: "spend_cap", message: "Daily cap reached", retryable: false },
+    },
   });
 
   // Oversized SSE data, event, and id fields are rejected cleanly and retain x-request-id
@@ -339,7 +414,7 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
       {
         chunks: [
           'event: turn.delta\ndata: {"turn_id":"t1","delta":"Hi"}\n\n',
-          'event: turn.completed\ndata: {"turn_id":"t1","agent_id":"a1","thread_id":"thr_1","output":"Final answer"}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t1","agent_id":"a1","thread_id":"thr_1","status":"completed","answer":"Final answer"}\n\n',
           'event: turn.delta\ndata: {"turn_id":"t1","delta":" stale trailing delta"}\n\n',
         ],
         expectedText: "Final answer",
@@ -347,7 +422,7 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
       },
       {
         chunks: [
-          'event: turn.failed\ndata: {"turn_id":"t1","code":"cap","message":"Budget exceeded"}\n\n',
+          'event: turn.failed\ndata: {"turn_id":"t1","agent_id":"a1","thread_id":"thr_1","status":"failed","error":{"code":"cap","message":"Budget exceeded"}}\n\n',
           'event: turn.delta\ndata: {"turn_id":"t1","delta":" should not overwrite error"}\n\n',
         ],
         expectedText: "Budget exceeded",
@@ -363,12 +438,12 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
           if (url.endsWith("/sessions")) {
             return Response.json(
               {
+                session_id: "sess_w",
                 session_token: "tok_w",
                 embed_id: "emb_widget",
                 agent_id: "a1",
                 thread_id: "thr_1",
                 expires_at: new Date(Date.now() + 300_000).toISOString(),
-                turns_url: "/api/v5/embed/agents/emb_widget/turns",
               },
               { status: 201 },
             );
@@ -400,12 +475,12 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
         mints++;
         return Response.json(
           {
+            session_id: `sess_${mints}`,
             session_token: `tok_${mints}`,
             embed_id: "emb_retry",
             agent_id: "a1",
             thread_id: "thr_1",
             expires_at: new Date(Date.now() + 300_000).toISOString(),
-            turns_url: "/api/v5/embed/agents/emb_retry/turns",
           },
           { status: 201 },
         );
@@ -419,12 +494,12 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
         agent_id: "a1",
         thread_id: "thr_1",
         status: "completed",
-        output: "Recovered",
+        answer: "Recovered",
       });
     },
   });
   await assert.rejects(embed.send("first"), e => e instanceof DittoApiError && e.status === 401);
   assert.equal(embed.session, undefined);
-  assert.equal((await embed.send("second")).output, "Recovered");
+  assert.equal((await embed.send("second")).answer, "Recovered");
   assert.equal(mints, 2);
 });
