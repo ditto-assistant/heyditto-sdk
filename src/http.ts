@@ -254,6 +254,7 @@ export interface RawSseEvent {
 export async function* parseSseStream(
   response: Response,
   maxEventBytes: number = DEFAULT_MAX_SSE_EVENT_BYTES,
+  requestId?: string,
 ): AsyncGenerator<RawSseEvent, void, void> {
   const reader = response.body?.getReader();
   if (!reader) return;
@@ -264,6 +265,8 @@ export async function* parseSseStream(
   let eventId: string | undefined;
   let dataLines: string[] = [];
   let bufferedBytes = 0;
+
+  const tooLarge = () => new DittoApiError(response.status, "stream_event_too_large", requestId);
 
   const flushEvent = (): RawSseEvent | undefined => {
     if (dataLines.length === 0) {
@@ -295,14 +298,20 @@ export async function* parseSseStream(
     let value = colonIdx === -1 ? "" : line.slice(colonIdx + 1);
     if (value.startsWith(" ")) value = value.slice(1);
     if (field === "event") {
+      if (encoder.encode(value).byteLength > maxEventBytes) {
+        throw tooLarge();
+      }
       eventName = value;
     } else if (field === "data") {
       bufferedBytes += encoder.encode(value).byteLength + 1;
       if (bufferedBytes > maxEventBytes) {
-        throw new DittoApiError(response.status, "stream_event_too_large");
+        throw tooLarge();
       }
       dataLines.push(value);
     } else if (field === "id" && !value.includes("\0")) {
+      if (encoder.encode(value).byteLength > maxEventBytes) {
+        throw tooLarge();
+      }
       eventId = value;
     }
     return undefined;
@@ -323,7 +332,7 @@ export async function* parseSseStream(
         newlineIdx = lineBuffer.indexOf("\n");
       }
       if (encoder.encode(lineBuffer).byteLength + bufferedBytes > maxEventBytes) {
-        throw new DittoApiError(response.status, "stream_event_too_large");
+        throw tooLarge();
       }
     }
     lineBuffer += decoder.decode();

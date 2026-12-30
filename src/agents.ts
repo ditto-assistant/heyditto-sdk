@@ -371,7 +371,7 @@ export function createAgents(routerKey: string, opts?: ClientOptions) {
         const payload = await readBoundedJson(response, undefined, requestId);
         throw new DittoApiError(response.status, extractErrorCode(payload), requestId);
       }
-      for await (const raw of parseSseStream(response)) {
+      for await (const raw of parseSseStream(response, undefined, requestId)) {
         const evt = parseAgentStreamEvent(raw.event, raw.data, response.status, requestId);
         if (evt) yield evt;
       }
@@ -716,7 +716,7 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
       const payload = await readBoundedJson(response, undefined, requestId);
       throw new DittoApiError(response.status, extractErrorCode(payload), requestId);
     }
-    for await (const raw of parseSseStream(response)) {
+    for await (const raw of parseSseStream(response, undefined, requestId)) {
       const evt = parseAgentStreamEvent(raw.event, raw.data, response.status, requestId);
       if (evt) yield evt;
     }
@@ -820,10 +820,12 @@ export function createAgentEmbed(options: AgentEmbedOptions) {
             terminal = true;
             replyEl.textContent = evt.data.output || acc;
             log.scrollTop = log.scrollHeight;
+            break;
           } else if (evt.event === "turn.failed") {
             terminal = true;
             replyEl.className = "msg err";
             replyEl.textContent = evt.data.message || "Agent request failed.";
+            break;
           }
         }
         if (!terminal && !controller.signal.aborted) {

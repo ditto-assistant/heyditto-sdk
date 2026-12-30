@@ -282,15 +282,112 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
     data: { turn_id: "t1", code: "spend_cap", message: "Daily cap reached" },
   });
 
-  // Oversized single SSE event is rejected cleanly
-  const huge = createAgents("ditto_inf_agent", {
-    transport: async () => sseResponse(["event: turn.delta\ndata: " + "x".repeat(2 * 1024 * 1024 + 64) + "\n\n"]),
-  });
-  await assert.rejects(async () => {
-    for await (const _ of huge.stream({ agentId: "a1", message: "big" })) {
-      // consume
+  // Oversized SSE data, event, and id fields are rejected cleanly and retain x-request-id
+  const oversizedPayloads = [
+    "event: turn.delta\ndata: " + "x".repeat(2 * 1024 * 1024 + 64) + "\n\n",
+    "event: " + "e".repeat(2 * 1024 * 1024 + 64) + "\ndata: {}\n\n",
+    "id: " + "i".repeat(2 * 1024 * 1024 + 64) + "\nevent: turn.delta\ndata: {\"turn_id\":\"t1\",\"delta\":\"ok\"}\n\n",
+  ];
+  for (const payload of oversizedPayloads) {
+    const huge = createAgents("ditto_inf_agent", {
+      transport: async () => sseResponse([payload]),
+    });
+    await assert.rejects(async () => {
+      for await (const _ of huge.stream({ agentId: "a1", message: "big" })) {
+        // consume
+      }
+    }, e => e instanceof DittoApiError && e.code === "stream_event_too_large" && e.requestId === "req_sse");
+  }
+
+  // Embedded widget stops processing events after turn.completed / turn.failed
+  const makeFakeDom = () => {
+    const makeEl = tag => {
+      const listeners = new Map();
+      const el = {
+        tagName: tag.toUpperCase(),
+        className: "",
+        textContent: "",
+        value: "",
+        type: "",
+        placeholder: "",
+        autocomplete: "",
+        disabled: false,
+        scrollTop: 0,
+        scrollHeight: 0,
+        children: [],
+        attrs: {},
+        ownerDocument: null,
+        setAttribute(k, v) { this.attrs[k] = v; },
+        append(...nodes) { this.children.push(...nodes); },
+        addEventListener(type, fn) { listeners.set(type, fn); },
+        removeEventListener(type) { listeners.delete(type); },
+        remove() { this.removed = true; },
+        listeners,
+      };
+      return el;
+    };
+    const doc = { createElement(tag) { const el = makeEl(tag); el.ownerDocument = doc; return el; } };
+    const host = makeEl("div");
+    host.ownerDocument = doc;
+    return { doc, host };
+  };
+
+  const prevDocument = globalThis.document;
+  try {
+    for (const scenario of [
+      {
+        chunks: [
+          'event: turn.delta\ndata: {"turn_id":"t1","delta":"Hi"}\n\n',
+          'event: turn.completed\ndata: {"turn_id":"t1","agent_id":"a1","thread_id":"thr_1","output":"Final answer"}\n\n',
+          'event: turn.delta\ndata: {"turn_id":"t1","delta":" stale trailing delta"}\n\n',
+        ],
+        expectedText: "Final answer",
+        expectedClass: "msg a",
+      },
+      {
+        chunks: [
+          'event: turn.failed\ndata: {"turn_id":"t1","code":"cap","message":"Budget exceeded"}\n\n',
+          'event: turn.delta\ndata: {"turn_id":"t1","delta":" should not overwrite error"}\n\n',
+        ],
+        expectedText: "Budget exceeded",
+        expectedClass: "msg err",
+      },
+    ]) {
+      const { doc, host } = makeFakeDom();
+      globalThis.document = doc;
+      const widget = createAgentEmbed({
+        embedId: "emb_widget",
+        container: host,
+        transport: async url => {
+          if (url.endsWith("/sessions")) {
+            return Response.json(
+              {
+                session_token: "tok_w",
+                embed_id: "emb_widget",
+                agent_id: "a1",
+                thread_id: "thr_1",
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+                turns_url: "/api/v5/embed/agents/emb_widget/turns",
+              },
+              { status: 201 },
+            );
+          }
+          return sseResponse(scenario.chunks);
+        },
+      });
+      const box = host.children[0].children[1];
+      const log = box.children[1];
+      const form = box.children[2];
+      form.children[0].value = "hello";
+      await form.listeners.get("submit")({ preventDefault() {} });
+      const replyBubble = log.children[1];
+      assert.equal(replyBubble.textContent, scenario.expectedText);
+      assert.equal(replyBubble.className, scenario.expectedClass);
+      widget.unmount();
     }
-  }, e => e instanceof DittoApiError && e.code === "stream_event_too_large");
+  } finally {
+    globalThis.document = prevDocument;
+  }
 
   // 401 on embed turn invalidates cached session so next call re-mints
   let mints = 0;
