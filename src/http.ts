@@ -308,11 +308,13 @@ export async function* parseSseStream(
         throw tooLarge();
       }
       dataLines.push(value);
-    } else if (field === "id" && !value.includes("\0")) {
+    } else if (field === "id") {
       if (encoder.encode(value).byteLength > maxEventBytes) {
         throw tooLarge();
       }
-      eventId = value;
+      if (!value.includes("\0")) {
+        eventId = value;
+      }
     }
     return undefined;
   };

@@ -287,6 +287,7 @@ test("SSE streaming handles split UTF-8 chunks, CRLF, multi-line data, errors, a
     "event: turn.delta\ndata: " + "x".repeat(2 * 1024 * 1024 + 64) + "\n\n",
     "event: " + "e".repeat(2 * 1024 * 1024 + 64) + "\ndata: {}\n\n",
     "id: " + "i".repeat(2 * 1024 * 1024 + 64) + "\nevent: turn.delta\ndata: {\"turn_id\":\"t1\",\"delta\":\"ok\"}\n\n",
+    "id: " + "i".repeat(2 * 1024 * 1024 + 64) + "\0\nevent: turn.delta\ndata: {\"turn_id\":\"t1\",\"delta\":\"ok\"}\n\n",
   ];
   for (const payload of oversizedPayloads) {
     const huge = createAgents("ditto_inf_agent", {
