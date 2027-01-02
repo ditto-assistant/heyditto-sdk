@@ -5,7 +5,17 @@
   "license": "MIT",
   "homepage": "https://heyditto.ai",
   "bugs": "https://github.com/ditto-assistant/heyditto-sdk/issues",
-  "keywords": ["ditto", "ai-memory", "agents", "bittensor", "webhooks", "spaces", "dreams", "router", "typescript"],
+  "keywords": [
+    "ditto",
+    "ai-memory",
+    "agents",
+    "bittensor",
+    "webhooks",
+    "spaces",
+    "dreams",
+    "router",
+    "typescript"
+  ],
   "sideEffects": false,
   "repository": {
     "type": "git",
@@ -47,6 +57,16 @@
       "types": "./dist/spaces.d.ts",
       "import": "./dist/spaces.js",
       "default": "./dist/spaces.js"
+    },
+    "./sovereign": {
+      "types": "./dist/sovereign.d.ts",
+      "import": "./dist/sovereign.js",
+      "default": "./dist/sovereign.js"
+    },
+    "./sovereign/testing": {
+      "types": "./dist/sovereign-testing.d.ts",
+      "import": "./dist/sovereign-testing.js",
+      "default": "./dist/sovereign-testing.js"
     }
   },
   "files": [
@@ -55,7 +75,7 @@
   "scripts": {
     "check": "tsc --noEmit",
     "build": "tsc",
-    "test": "npm run build && node --test index.test.js dreams.test.js artifacts.test.js profiles.test.js webhook.test.js bittensor.test.js agents.test.js spaces.test.js",
+    "test": "npm run build && node --test index.test.js dreams.test.js artifacts.test.js profiles.test.js webhook.test.js bittensor.test.js agents.test.js spaces.test.js sovereign.test.js",
     "release": "semantic-release"
   },
   "engines": {
@@ -67,14 +87,15 @@
     "access": "public"
   },
   "dependencies": {
+    "@noble/hashes": "^1.8.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "typescript": "~5.9.3",
     "@semantic-release/commit-analyzer": "^13.0.1",
     "@semantic-release/github": "^12.0.9",
     "@semantic-release/npm": "^13.1.5",
     "@semantic-release/release-notes-generator": "^14.1.1",
-    "semantic-release": "^25.0.5"
+    "semantic-release": "^25.0.5",
+    "typescript": "~5.9.3"
   }
 }

@@ -1,0 +1,117 @@
+export { MIN_PASSPHRASE_LENGTH } from "./crypto.js"
+export {
+  createHttpTransport,
+  type HttpTransportOptions,
+  RelayHttpError,
+} from "./http.js"
+export {
+  createBrowserDeviceStore,
+  requestPersistentStorage,
+  type DevicePlatform,
+  type DeviceRecord,
+  type LocalMemory,
+  type SovereignDeviceStore,
+  type VaultState,
+} from "./opfsStore.js"
+export {
+  passkeyVaultAvailable,
+  setupVaultPasskey,
+  type SetupVaultPasskeyInput,
+  vaultRpId,
+} from "./passkey.js"
+export {
+  addVaultPasskey,
+  MAX_PASSKEY_NAME,
+  MAX_PASSKEYS,
+  type PasskeysContext,
+  passkeysMessage,
+  removeVaultPasskey,
+  vaultPasskeys,
+} from "./passkeys.js"
+export {
+  DEFAULT_PARTNER_TOKEN_TTL_SECONDS,
+  DEFAULT_SOVEREIGN_AUDIENCE,
+  mintSovereignPartnerToken,
+  type MintedSovereignPartnerToken,
+  type SovereignPartnerTokenClaims,
+  type SovereignPartnerTokenInput,
+  verifySovereignPartnerToken,
+} from "./partnerToken.js"
+export {
+  createEncryptedRecords,
+  type EncryptedRecord,
+  type EncryptedRecords,
+  type EncryptedRecordsOptions,
+  type EncryptedRecordsState,
+  type PasskeyBrandingOptions,
+  type RelayInspection,
+  type RestoreVaultInput,
+  type SetUpPasskeyOptions,
+  type SetUpVaultInput,
+  type SetUpVaultResult,
+  sovereignSubjectId,
+} from "./records.js"
+export { parseRecoveryScan } from "./recoveryScan.js"
+export {
+  joinWithPasskey,
+  type UnlockRequest,
+  withVaultFactor,
+} from "./unlock.js"
+export {
+  deviceStanding,
+  enrollSovereignVault,
+  type EnrollInput,
+  type EnrollResult,
+  keybagCommitment,
+  keybagParams,
+  type KeybagParams,
+  type PasskeyFactorInput,
+  pullAndMerge,
+  pushMemories,
+  restoreFromRecovery,
+  restoreWithFactor,
+  ROOT_VERSION,
+  type UnlockFactor,
+  unlockRoot,
+  VaultError,
+  type VaultErrorCode,
+} from "./vault.js"
+export {
+  createPrfPasskey,
+  decodeBase64URL,
+  encodeBase64URL,
+  evaluatePasskeyPrf,
+  isWebAuthnSupported,
+  normalizePrfBytes,
+  PasskeyPrfError,
+} from "./webauthnPrf.js"
+export {
+  type AddNamespaceRequest,
+  type AgentGrantWire,
+  type AppendResult,
+  type Broker,
+  type EnrollReceipt,
+  type EnrollRequest,
+  type EpochKeybagRow,
+  type EpochKeybagWire,
+  type HybridPolicy,
+  type Keybag,
+  KeybagSchema,
+  type MpcEnrollRequest,
+  type MpcEnrollResult,
+  type NamespaceStatus,
+  type PasskeysWire,
+  PasskeysWireSchema,
+  type PasskeyWire,
+  type PullResponse,
+  type PushResponse,
+  type RosterEntryWire,
+  type RotateRequest,
+  type RotateResult,
+  type ShredResult,
+  SOVEREIGN_ERROR_CODES,
+  type SovereignErrorCode,
+  type SovereignStatus,
+  SovereignStatusSchema,
+  type SovereignTransport,
+} from "./wire.js"

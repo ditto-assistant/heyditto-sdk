@@ -1,0 +1,17 @@
+name = "sovereign-chat-api"
+main = "src/index.ts"
+compatibility_date = "2026-04-01"
+compatibility_flags = ["fetch_redirect_error"]
+
+[vars]
+DITTO_APP_ID = "sovereign-chat-648a8a"
+DITTO_ENDPOINT_SLUG = "sovereign-chat-demo"
+DITTO_MODEL_LABEL = "z-ai/glm-5.3-flash"
+ALLOWED_ORIGINS = "https://sovereign-chat.heyditto.app"
+# Set to "https://api.heyditto.ai" once the partner /api/v6/sovereign backend PR is deployed.
+# When empty, this Worker serves a KV-backed protocol-exact /api/v6/sovereign ciphertext relay.
+SOVEREIGN_UPSTREAM_URL = ""
+
+[[kv_namespaces]]
+binding = "SOVEREIGN_RELAY"
+id = "befb8d130cce4140ab5c2a53da474bb9"
