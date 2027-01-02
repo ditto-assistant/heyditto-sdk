@@ -1,0 +1,17 @@
+{
+  "name": "sovereign-chat-web",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node build.mjs",
+    "dev": "node build.mjs --watch",
+    "check": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@heyditto/sdk": "file:../../.."
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.2",
+    "typescript": "~5.9.3"
+  }
+}

@@ -295,3 +295,59 @@ For other OIDC clients use DittoProfiles.fromUserInfo with verified profile
 claims. Anonymous get returns null for an unknown handle. Treat links as public
 user input. Verify ownership with the artifact service before giving credit.
 Never populate a profile by enumerating a creator’s unlisted or private files.
+
+### Sovereign Memory (`@heyditto/sdk/sovereign`)
+
+Client-side end-to-end encrypted vault crypto, purely-passkey WebAuthn PRF
+ceremonies (passphrase optional), multi-passkey root keybags, and `/api/v6/sovereign`
+sync for external Ditto Apps.
+
+```ts
+import {
+  createEncryptedRecords,
+  createHttpTransport,
+  mintSovereignPartnerToken,
+  sovereignSubjectId,
+} from "@heyditto/sdk/sovereign";
+
+// On your app server (never expose DITTO_OIDC_CLIENT_SECRET to browsers):
+const { token, subjectId } = await mintSovereignPartnerToken({
+  appId: process.env.DITTO_APP_ID!,
+  clientSecret: process.env.DITTO_OIDC_CLIENT_SECRET!,
+  externalUserId: user.opaqueId, // wallet, Google sub, email-OTP id, etc.
+});
+
+// In the browser:
+const records = createEncryptedRecords({
+  userId: subjectId, // sov:<appId>:<externalUserId>
+  transport: createHttpTransport({
+    baseUrl: "https://api.heyditto.ai",
+    getToken: () => fetchFreshPartnerToken(),
+  }),
+  collection: "chats",
+  passkey: { rpName: "My App", displayName: "My App Vault" },
+});
+
+// Purely-passkey setup (no passphrase required)
+const { recoveryCode } = await records.setUp({ passkey: true });
+await records.save({ id: "chat-1", value: { messages: [...] } });
+
+// Wipe local browser storage and restore with passkey
+await records.forgetThisBrowser();
+await records.restore({ passkey: true });
+
+// Inspect raw server ciphertext (zero plaintext)
+const relayView = await records.inspectRelay();
+```
+
+`vaultRpId(hostname)` isolates `*.heyditto.app` subdomains and partner custom
+domains to their exact hostname so apps never share WebAuthn credentials across
+subdomains. For testing without a live relay, import `createMemoryRelay` and
+`createMemoryDeviceStore` from `@heyditto/sdk/sovereign/testing`. See
+[`examples/sovereign-chat/`](examples/sovereign-chat/README.md) for a complete
+working private AI chat app and Cloudflare Worker backend.
+
+> **Cloudflare Workers note:** `@heyditto/sdk` uses `redirect: "error"` on
+> authenticated `fetch` calls. Add `compatibility_flags = ["fetch_redirect_error"]`
+> to your `wrangler.toml` when calling `createRouter` or other SDK transports
+> from a Cloudflare Worker.
