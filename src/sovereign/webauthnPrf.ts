@@ -1,7 +1,13 @@
 /** Base64url and the WebAuthn PRF calls a vault passkey needs. */
 
-export function encodeBase64URL(buffer: ArrayBuffer | Uint8Array): string {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer)
+export function encodeBase64URL(
+  buffer: ArrayBuffer | ArrayBufferView | readonly number[]
+): string {
+  const bytes = ArrayBuffer.isView(buffer)
+    ? new Uint8Array(buffer.buffer, buffer.byteOffset, buffer.byteLength)
+    : Array.isArray(buffer)
+      ? Uint8Array.from(buffer)
+      : new Uint8Array(buffer)
   let binary = ""
   for (let i = 0; i < bytes.length; i += 1) {
     binary += String.fromCharCode(bytes[i]!)
@@ -43,7 +49,62 @@ interface PrfClientInputs {
   }
 }
 interface PrfClientOutputs {
-  prf?: { enabled?: boolean; results?: { first?: ArrayBuffer } }
+  prf?: { enabled?: boolean; results?: { first?: unknown } }
+}
+
+/**
+ * Normalize a WebAuthn PRF output into a fresh ArrayBuffer-backed `Uint8Array`.
+ *
+ * Accepts spec-compliant `ArrayBuffer` / `ArrayBufferView` (including cross-realm
+ * instances from browser extensions and subarray views with a non-zero
+ * `byteOffset`), as well as the plain `number[]` byte array returned by the
+ * 1Password browser extension (1Password FS-5593). Returns `null` for any
+ * malformed, detached, or < 32-byte value without throwing.
+ */
+export function normalizePrfBytes(value: unknown): Uint8Array<ArrayBuffer> | null {
+  if (!value) return null
+  try {
+    if (ArrayBuffer.isView(value)) {
+      if (value.byteLength < 32) return null
+      const out = new Uint8Array(new ArrayBuffer(value.byteLength))
+      out.set(new Uint8Array(value.buffer, value.byteOffset, value.byteLength))
+      return out
+    }
+    if (
+      value instanceof ArrayBuffer ||
+      Object.prototype.toString.call(value) === "[object ArrayBuffer]"
+    ) {
+      const buf = value as ArrayBuffer
+      if (typeof buf.byteLength !== "number" || buf.byteLength < 32) return null
+      const out = new Uint8Array(new ArrayBuffer(buf.byteLength))
+      out.set(new Uint8Array(buf))
+      return out
+    }
+    if (Array.isArray(value)) {
+      if (value.length < 32) return null
+      const out = new Uint8Array(new ArrayBuffer(value.length))
+      for (let i = 0; i < value.length; i += 1) {
+        if (!(i in value)) return null
+        const n = value[i]
+        if (typeof n !== "number" || !Number.isInteger(n) || n < 0 || n > 255) {
+          return null
+        }
+        out[i] = n
+      }
+      return out
+    }
+  } catch {
+    return null
+  }
+  return null
+}
+
+function sameSalt(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
 }
 
 export class PasskeyPrfError extends Error {
@@ -66,11 +127,7 @@ export class PasskeyPrfError extends Error {
  */
 function prfOutput(cred: PublicKeyCredential): Uint8Array<ArrayBuffer> | null {
   const results = cred.getClientExtensionResults() as PrfClientOutputs
-  const first = results.prf?.results?.first
-  if (!first || first.byteLength < 32) return null
-  const out = new Uint8Array(new ArrayBuffer(first.byteLength))
-  out.set(new Uint8Array(first))
-  return out
+  return normalizePrfBytes(results.prf?.results?.first)
 }
 
 /**
@@ -144,7 +201,7 @@ export async function createPrfPasskey(options: {
   const results = cred.getClientExtensionResults() as PrfClientOutputs
   const first = prfOutput(cred)
   return {
-    credentialId: encodeBase64URL(cred.rawId),
+    credentialId: cred.rawId ? encodeBase64URL(cred.rawId) : cred.id,
     prfEnabled: results.prf?.enabled === true || first !== null,
     prfFirst: first,
   }
@@ -163,18 +220,21 @@ export async function evaluatePasskeyPrf(options: {
   crypto.getRandomValues(challenge)
   const [only, ...others] = options.passkeys
   if (!only) throw new PasskeyPrfError("unsupported")
+  // Prefer `eval` whenever there is one passkey OR every candidate shares the
+  // same salt: 1Password's browser extension rejects `evalByCredential` with
+  // NotAllowedError even when `eval` succeeds.
+  const sharedSalt = others.every((p) => sameSalt(p.salt, only.salt))
   const extensions: PrfClientInputs = {
-    prf:
-      others.length === 0
-        ? { eval: { first: only.salt } }
-        : {
-            evalByCredential: Object.fromEntries(
-              options.passkeys.map(({ credentialId, salt }) => [
-                credentialId,
-                { first: salt },
-              ])
-            ),
-          },
+    prf: sharedSalt
+      ? { eval: { first: only.salt } }
+      : {
+          evalByCredential: Object.fromEntries(
+            options.passkeys.map(({ credentialId, salt }) => [
+              credentialId,
+              { first: salt },
+            ])
+          ),
+        },
   }
   const publicKey: PublicKeyCredentialRequestOptions = {
     challenge,
@@ -200,5 +260,8 @@ export async function evaluatePasskeyPrf(options: {
   if (!cred) throw new PasskeyPrfError("cancelled")
   const first = prfOutput(cred)
   if (!first) throw new PasskeyPrfError("prf_unavailable")
-  return { credentialId: encodeBase64URL(cred.rawId), prfOutput: first }
+  return {
+    credentialId: cred.rawId ? encodeBase64URL(cred.rawId) : cred.id,
+    prfOutput: first,
+  }
 }

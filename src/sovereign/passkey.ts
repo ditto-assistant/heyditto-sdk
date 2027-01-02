@@ -4,7 +4,7 @@ import {
   isWebAuthnSupported,
   PasskeyPrfError,
 } from "./webauthnPrf.js"
-import { copyBytes, randomBytes, utf8 } from "./bytes.js"
+import { type Bytes, copyBytes, randomBytes, utf8 } from "./bytes.js"
 import { sha256 } from "./crypto.js"
 import type { PasskeyFactorInput } from "./vault.js"
 
@@ -41,6 +41,12 @@ export interface SetupVaultPasskeyInput {
   displayName?: string
   /** Credential ids of the passkeys the vault already has. */
   exclude?: readonly string[]
+  /**
+   * Optional 32-byte PRF salt to reuse (e.g. from an existing passkey on the
+   * same vault so multi-passkey unlock can use `eval` instead of
+   * `evalByCredential`, which 1Password's extension rejects).
+   */
+  salt?: Bytes
 }
 
 /**
@@ -51,7 +57,8 @@ export interface SetupVaultPasskeyInput {
 export async function setupVaultPasskey(
   input: SetupVaultPasskeyInput
 ): Promise<PasskeyFactorInput> {
-  const salt = randomBytes(32)
+  const salt =
+    input.salt && input.salt.length === 32 ? copyBytes(input.salt) : randomBytes(32)
   const rpId = input.rpId ?? vaultRpId(location.hostname)
   const rpName = input.rpName?.trim() || rpId
   const displayName = input.displayName?.trim() || `${rpName} Vault`

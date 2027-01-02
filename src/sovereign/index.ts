@@ -82,6 +82,7 @@ export {
   encodeBase64URL,
   evaluatePasskeyPrf,
   isWebAuthnSupported,
+  normalizePrfBytes,
   PasskeyPrfError,
 } from "./webauthnPrf.js"
 export {

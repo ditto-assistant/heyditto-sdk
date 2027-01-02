@@ -2,12 +2,16 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import test from "node:test";
+import vm from "node:vm";
 import {
   createEncryptedRecords,
   createHttpTransport,
+  createPrfPasskey,
   decodeBase64URL,
   encodeBase64URL,
+  evaluatePasskeyPrf,
   mintSovereignPartnerToken,
+  normalizePrfBytes,
   PasskeyPrfError,
   RelayHttpError,
   sovereignSubjectId,
@@ -405,5 +409,178 @@ test("CommonJS require(esm) resolves @heyditto/sdk/sovereign", () => {
   assert.equal(typeof mod.createHttpTransport, "function");
   assert.equal(typeof mod.vaultRpId, "function");
   assert.equal(typeof mod.sovereignSubjectId, "function");
+  assert.equal(typeof mod.normalizePrfBytes, "function");
   assert.equal(typeof PasskeyPrfError, "function");
+});
+
+test("normalizePrfBytes handles 1Password plain Arrays, cross-realm ArrayBuffers, and subarray views", () => {
+  const expected = Uint8Array.from({ length: 32 }, (_, i) => (i * 7 + 3) & 0xff);
+
+  // 1Password browser extension returns a plain JS Array of 32 integers (FS-5593)
+  const fromArray = normalizePrfBytes(Array.from(expected));
+  assert.ok(fromArray instanceof Uint8Array);
+  assert.deepEqual(fromArray, expected);
+
+  // Cross-realm ArrayBuffer (different JS realm, fails `instanceof ArrayBuffer`)
+  const crossRealmBuf = vm.runInNewContext(`
+    const u = new Uint8Array(${JSON.stringify(Array.from(expected))});
+    u.buffer;
+  `);
+  assert.equal(crossRealmBuf instanceof ArrayBuffer, false);
+  assert.deepEqual(normalizePrfBytes(crossRealmBuf), expected);
+
+  // Subarray view with non-zero byteOffset
+  const padded = new Uint8Array(40);
+  padded.fill(0xee);
+  padded.set(expected, 4);
+  assert.deepEqual(normalizePrfBytes(padded.subarray(4, 36)), expected);
+  assert.deepEqual(normalizePrfBytes(new DataView(padded.buffer, 4, 32)), expected);
+
+  // Malformed values return null rather than throwing RangeError
+  const sparse = Array.from(expected);
+  delete sparse[10];
+  for (const bad of [
+    null,
+    undefined,
+    [],
+    Array.from(expected.subarray(0, 31)),
+    sparse,
+    [...Array.from(expected.subarray(0, 31)), 256],
+    [...Array.from(expected.subarray(0, 31)), -1],
+    [...Array.from(expected.subarray(0, 31)), 1.5],
+    new Uint8Array(16),
+    new ArrayBuffer(16),
+    "not-bytes",
+    { 0: 1 },
+  ]) {
+    assert.equal(normalizePrfBytes(bad), null);
+  }
+});
+
+test("1Password-compatible PRF flow: plain Array PRF result + shared salt avoids evalByCredential", async () => {
+  const prevWindow = globalThis.window;
+  const prevLocation = globalThis.location;
+  const prevNavDesc = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+
+  const creds = new Map();
+  let activeId = null;
+  const observedGetExtensions = [];
+
+  async function evalPrf(secret, salt) {
+    const key = await crypto.subtle.importKey("raw", secret, { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+    return Array.from(new Uint8Array(await crypto.subtle.sign("HMAC", key, salt)));
+  }
+
+  globalThis.window = { PublicKeyCredential: function PublicKeyCredential() {} };
+  globalThis.location = { protocol: "https:", hostname: "sovereign-chat.heyditto.app" };
+  Object.defineProperty(globalThis, "navigator", {
+    configurable: true,
+    value: {
+      credentials: {
+        async create({ publicKey }) {
+          const rawId = randomBytes(16);
+          const credId = encodeBase64URL(rawId);
+          const secret = randomBytes(32);
+          creds.set(credId, { secret });
+          activeId = credId;
+          const firstArray = await evalPrf(secret, publicKey.extensions.prf.eval.first);
+          return {
+            id: credId,
+            rawId: rawId.buffer,
+            getClientExtensionResults: () => ({
+              prf: { enabled: true, results: { first: firstArray } },
+            }),
+          };
+        },
+        async get({ publicKey }) {
+          observedGetExtensions.push(publicKey.extensions.prf);
+          // Mirror 1Password Chrome extension bug: reject evalByCredential!
+          if (publicKey.extensions?.prf?.evalByCredential) {
+            throw new DOMException("Not allowed", "NotAllowedError");
+          }
+          const allowed = (publicKey.allowCredentials ?? []).map((c) => encodeBase64URL(c.id));
+          const chosenId = allowed.includes(activeId) ? activeId : allowed.find((id) => creds.has(id)) ?? activeId;
+          const entry = creds.get(chosenId);
+          const firstArray = await evalPrf(entry.secret, publicKey.extensions.prf.eval.first);
+          return {
+            id: chosenId,
+            rawId: decodeBase64URL(chosenId).buffer,
+            getClientExtensionResults: () => ({
+              prf: { results: { first: firstArray } },
+            }),
+          };
+        },
+      },
+    },
+  });
+
+  try {
+    const uid = sovereignSubjectId("sovereign-chat-648a8a", "v_1password_test");
+    const relay = createMemoryRelay(uid);
+    const transport = relay.transport;
+    const store = createMemoryDeviceStore();
+
+    const vault = createEncryptedRecords({
+      userId: uid,
+      transport,
+      store,
+      collection: "sovereign_chats",
+      passkey: { rpName: "Ditto Sovereign Chat", displayName: "Sovereign Chat Vault" },
+    });
+
+    // 1. Purely-passkey setup with 1Password plain-Array PRF result
+    const setup = await vault.setUp({ passkey: true });
+    assert.ok(setup.passkeyCredentialId);
+    await vault.save({ id: "t1", value: { title: "1P Chat", messages: [{ role: "user", content: "secret-1p" }] } });
+
+    // 2. Add a 2nd passkey (reuses vault salt so multi-passkey get uses `eval`, not `evalByCredential`)
+    const list = await vault.addPasskey({ name: "Backup Passkey" });
+    assert.equal(list.length, 2);
+    assert.equal(list[0].salt, list[1].salt);
+
+    // 3. Wipe and restore using the 2nd passkey (would fail with NotAllowedError if evalByCredential were sent)
+    const secondId = list[1].credentialId;
+    activeId = secondId;
+    await vault.forgetThisBrowser();
+    assert.equal(await vault.state(), "locked");
+    const restored = await vault.restore({ passkey: true });
+    assert.equal(restored.restored, 1);
+    const rows = await vault.list();
+    assert.equal(rows[0].value.messages[0].content, "secret-1p");
+    assert.ok(observedGetExtensions.length >= 2);
+    assert.ok(observedGetExtensions.every((ext) => ext.eval && !ext.evalByCredential));
+
+    // 4. Direct evaluatePasskeyPrf still falls back to evalByCredential when legacy passkeys have distinct salts
+    const s1 = randomBytes(32);
+    const s2 = randomBytes(32);
+    await assert.rejects(
+      () =>
+        evaluatePasskeyPrf({
+          passkeys: [
+            { credentialId: list[0].credentialId, salt: s1 },
+            { credentialId: list[1].credentialId, salt: s2 },
+          ],
+          rpId: "sovereign-chat.heyditto.app",
+        }),
+      (err) => err instanceof PasskeyPrfError && err.code === "cancelled"
+    );
+
+    // 5. Direct createPrfPasskey returns Uint8Array even when authenticator returns plain Array
+    const created = await createPrfPasskey({
+      rpName: "Ditto",
+      rpId: "sovereign-chat.heyditto.app",
+      userHandle: randomBytes(16),
+      userName: "u",
+      displayName: "U",
+      salt: randomBytes(32),
+    });
+    assert.equal(created.prfEnabled, true);
+    assert.ok(created.prfFirst instanceof Uint8Array);
+    assert.equal(created.prfFirst.length, 32);
+  } finally {
+    globalThis.window = prevWindow;
+    globalThis.location = prevLocation;
+    if (prevNavDesc) Object.defineProperty(globalThis, "navigator", prevNavDesc);
+    else delete globalThis.navigator;
+  }
 });

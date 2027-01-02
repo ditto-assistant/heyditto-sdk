@@ -1,5 +1,5 @@
 import { zeroize } from "./bytes.js"
-import { generateRecoveryCode } from "./crypto.js"
+import { generateRecoveryCode, wireBytes } from "./crypto.js"
 import { withDeviceLock } from "./deviceLock.js"
 import type { LogicalOp } from "./dse1.js"
 import {
@@ -291,10 +291,21 @@ export function createEncryptedRecords(options: EncryptedRecordsOptions) {
         const rpName = input.rpName ?? defaultPasskey?.rpName
         const displayName = input.displayName ?? defaultPasskey?.displayName
         const userName = input.userName ?? defaultPasskey?.userName ?? uid
+        const existingSalt = existing[0]?.salt
+          ? (() => {
+              try {
+                const decoded = wireBytes(existing[0]!.salt)
+                return decoded.length === 32 ? decoded : undefined
+              } catch {
+                return undefined
+              }
+            })()
+          : undefined
         added = await setupVaultPasskey({
           uid,
           userName,
           exclude: existing.map((p) => p.credentialId),
+          ...(existingSalt ? { salt: existingSalt } : {}),
           ...(rpId !== undefined ? { rpId } : {}),
           ...(rpName !== undefined ? { rpName } : {}),
           ...(displayName !== undefined ? { displayName } : {}),
